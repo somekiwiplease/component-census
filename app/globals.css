@@ -1,0 +1,48 @@
+/* ── Reset ── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+html { scroll-behavior: smooth; }
+
+body {
+  background: #0A0A0A;
+  color: #F0F0F0;
+  font-family: var(--font-dm-sans), 'DM Sans', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+::selection { background: #FF4D00; color: #fff; }
+
+/* ── Scrollbar ── */
+::-webkit-scrollbar { width: 3px; height: 3px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #2A2A2A; border-radius: 2px; }
+
+/* ── CSS variables ── */
+:root {
+  --accent:   #FF4D00;
+  --accent-2: #7C3AED;
+  --accent-3: #0EA5E9;
+  --bg:       #0A0A0A;
+  --surface:  #141414;
+  --border:   #1E1E1E;
+  --text:     #F0F0F0;
+  --muted:    #666;
+  --faint:    #2A2A2A;
+}
+
+/* ── Report page uses light theme ── */
+.report-page {
+  background: #FAFAFA;
+  color: #111;
+  --border: #E5E5E5;
+  --surface: #fff;
+  --muted: #888;
+  --faint: #F0F0F0;
+}
+
+/* ── Print styles ── */
+@media print {
+  .no-print { display: none !important; }
+  .report-page { background: white; }
+}
