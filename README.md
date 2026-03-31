@@ -14,7 +14,6 @@ No login. No opinions.
 
 </div>
 
----
 
 ComponentCensus is an open source tool for designers and developers who want to understand page components without digging through DevTools.
 
@@ -26,7 +25,6 @@ The goal is a neutral inventory. No scoring, no suggestions, no opinions. Just a
 
 ![ComponentCensus demo](public/demo.gif)
 
----
 
 ## What's in a report
 
@@ -48,7 +46,6 @@ The goal is a neutral inventory. No scoring, no suggestions, no opinions. Just a
 
 Reports are shareable by local URL while your app is running and downloadable as PDF.
 
----
 
 ## Prerequisites
 
@@ -56,7 +53,6 @@ Reports are shareable by local URL while your app is running and downloadable as
 - npm 10+
 - macOS, Linux, or Windows with internet access (needed for Playwright browser download)
 
----
 
 ## Running locally
 
@@ -80,7 +76,6 @@ Reports are saved to `./data/reports.db` — created automatically, git-ignored.
 - **Port 3000 already in use:** run `PORT=3001 npm run dev` and open `http://localhost:3001`.
 - **Scan fails on some sites:** some pages block headless browsers or require login/captcha.
 
----
 
 ## Stack
 
@@ -91,7 +86,6 @@ Reports are saved to `./data/reports.db` — created automatically, git-ignored.
 | Database | SQLite via better-sqlite3 |
 | Fonts | Syne + DM Sans |
 
----
 
 ## License
 
