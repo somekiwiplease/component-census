@@ -56,6 +56,8 @@ Reports are shareable by local URL while your app is running and downloadable as
 
 ## Running locally
 
+Prefer `git clone` over downloading the GitHub ZIP to avoid occasional Next.js build-cache issues.
+
 ```bash
 git clone https://github.com/somekiwiplease/component-census.git
 cd component-census
@@ -75,6 +77,9 @@ Reports are saved to `./data/reports.db` — created automatically, git-ignored.
 - **Playwright install fails:** run `npx playwright install chromium` again and ensure your connection allows large downloads.
 - **Port 3000 already in use:** run `PORT=3001 npm run dev` and open `http://localhost:3001`.
 - **Scan fails on some sites:** some pages block headless browsers or require login/captcha.
+- **ENOENT: `.next/server/app/page.js` on first run:** clean and reinstall, then retry:
+  `rm -rf .next node_modules package-lock.json && npm install && npx playwright install chromium && npm run dev`
+  If it still appears, stop and restart once (`Ctrl+C`, then `npm run dev`).
 
 
 ## Stack
