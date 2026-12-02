@@ -7,8 +7,41 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 
 export function middleware(req: NextRequest) {
-  const res = NextResponse.next();
   const isProd = process.env.NODE_ENV === 'production';
+
+  // Content Security Policy.
+  // Production: scripts must carry this request's nonce (Next.js adds it to its own
+  // scripts when it sees the nonce in the request's CSP header), so injected inline
+  // script cannot run. Development stays permissive for hot reload tooling.
+  const nonce = btoa(crypto.randomUUID());
+  const scriptSrc = isProd
+    ? `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'`
+    : "script-src 'self' 'unsafe-inline' 'unsafe-eval'";
+  const csp = [
+    "default-src 'self'",
+    scriptSrc,
+    // Inline styles are needed for React style props (swatches, gradients, sizes).
+    "style-src 'self' 'unsafe-inline'",
+    // No remote images: scanned values like url(...) in a gradient cannot call out.
+    "img-src 'self' data: blob:",
+    "font-src 'self'",
+    "connect-src 'self'",
+    "media-src 'none'",
+    "object-src 'none'",
+    "frame-src 'none'",
+    "worker-src 'self'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+    ...(isProd ? ['upgrade-insecure-requests'] : []),
+  ].join('; ');
+
+  const requestHeaders = new Headers(req.headers);
+  requestHeaders.set('content-security-policy', csp);
+  requestHeaders.set('x-nonce', nonce);
+
+  const res = NextResponse.next({ request: { headers: requestHeaders } });
+  res.headers.set('Content-Security-Policy', csp);
 
   // ── Security headers ─────────────────────────────────────────────────────
   // Prevent MIME-type sniffing
@@ -25,29 +58,7 @@ export function middleware(req: NextRequest) {
     'Permissions-Policy',
     'camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=()'
   );
-
-  // Content Security Policy.
-  // Keep development permissive for Next.js tooling, tighten production.
-  const scriptSrc = isProd
-    ? "script-src 'self' 'unsafe-inline'"
-    : "script-src 'self' 'unsafe-inline' 'unsafe-eval'";
-  res.headers.set(
-    'Content-Security-Policy',
-    [
-      "default-src 'self'",
-      scriptSrc,
-      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-      "img-src 'self' data: blob:",
-      "font-src 'self' https://fonts.gstatic.com",
-      "connect-src 'self'",
-      "media-src 'none'",
-      "object-src 'none'",
-      "base-uri 'self'",
-      "form-action 'self'",
-      "frame-ancestors 'none'",
-      "upgrade-insecure-requests",
-    ].join('; ')
-  );
+  res.headers.set('Cross-Origin-Opener-Policy', 'same-origin');
 
   // HTTPS enforcement (strict transport security — only meaningful in production)
   if (req.nextUrl.protocol === 'https:') {

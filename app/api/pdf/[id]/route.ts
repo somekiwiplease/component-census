@@ -5,10 +5,20 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { chromium } from 'playwright';
+import { chromium, type Browser } from 'playwright';
 import { getReport } from '@/lib/db';
+import { chromiumArgs } from '@/lib/egress-proxy';
+import { pdfLimiter, claimBrowserSlot, clientKey, isReportId } from '@/lib/rate-limit';
 
 export const maxDuration = 60;
+
+/**
+ * Where the PDF browser loads the report from. Fixed on the server rather than
+ * taken from the request, so a forged Host header cannot point it elsewhere.
+ */
+const APP_ORIGIN = new URL(
+  process.env.INTERNAL_APP_URL || `http://127.0.0.1:${process.env.PORT || 3000}`
+).origin;
 
 export async function GET(
   req: NextRequest,
@@ -16,8 +26,17 @@ export async function GET(
 ) {
   const { id } = await params;
 
-  if (!id || typeof id !== 'string' || id.length > 64) {
+  if (!isReportId(id)) {
     return NextResponse.json({ error: 'Invalid report ID.' }, { status: 400 });
+  }
+
+  const key = clientKey(req);
+  if (pdfLimiter.isLimited(key)) {
+    const retry = pdfLimiter.retryAfter(key);
+    return NextResponse.json(
+      { error: `Too many PDF exports. Please wait ${retry}s and try again.` },
+      { status: 429, headers: { 'Retry-After': String(retry) } }
+    );
   }
 
   const report = getReport(id);
@@ -25,25 +44,34 @@ export async function GET(
     return NextResponse.json({ error: 'Report not found.' }, { status: 404 });
   }
 
-  const browser = await chromium.launch({
-    headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
-  });
+  const release = claimBrowserSlot();
+  if (!release) {
+    return NextResponse.json(
+      { error: 'PDF export is busy right now. Please try again in a moment.' },
+      { status: 503, headers: { 'Retry-After': '15' } }
+    );
+  }
 
+  let browser: Browser | undefined;
   try {
-    const page = await browser.newPage();
-    const baseUrl = req.nextUrl.origin;
+    browser = await chromium.launch({ headless: true, args: chromiumArgs() });
+    const context = await browser.newContext({ serviceWorkers: 'block' });
+    // This browser only ever needs our own app; refuse everything else.
+    await context.route('**/*', (route) =>
+      route.request().url().startsWith(`${APP_ORIGIN}/`) ? route.continue() : route.abort('blockedbyclient')
+    );
+    const page = await context.newPage();
 
     // Report page loads data client-side; attach before navigation so we never miss the API response.
     const reportJson = page.waitForResponse(
       (r) =>
         r.request().method() === 'GET' &&
         r.status() === 200 &&
-        r.url().includes(`/api/report/${id}`),
+        r.url() === `${APP_ORIGIN}/api/report/${id}`,
       { timeout: 45_000 }
     );
 
-    await page.goto(`${baseUrl}/report/${id}`, {
+    await page.goto(`${APP_ORIGIN}/report/${id}`, {
       waitUntil: 'domcontentloaded',
       timeout: 30_000,
     });
@@ -69,7 +97,7 @@ export async function GET(
     });
 
     const hostname = (() => {
-      try { return new URL(report.url).hostname.replace(/\./g, '-'); }
+      try { return new URL(report.url).hostname.replace(/[^a-z0-9-]+/gi, '-'); }
       catch { return 'report'; }
     })();
 
@@ -78,7 +106,7 @@ export async function GET(
       headers: {
         'Content-Type': 'application/pdf',
         'Content-Disposition': `attachment; filename="componentcensus-${hostname}.pdf"`,
-        'Cache-Control': 'no-store',
+        'Cache-Control': 'private, no-store',
       },
     });
   } catch (err) {
@@ -88,6 +116,7 @@ export async function GET(
       { status: 500 }
     );
   } finally {
-    await browser.close();
+    await browser?.close().catch(() => {});
+    release();
   }
 }

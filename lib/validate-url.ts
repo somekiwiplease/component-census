@@ -5,6 +5,8 @@
  */
 
 import dns from 'node:dns/promises';
+import type { LookupAddress } from 'node:dns';
+import net from 'node:net';
 
 // ─── Blocked hostnames ────────────────────────────────────────────────────────
 
@@ -24,33 +26,41 @@ const BLOCKED_HOSTNAMES = new Set([
   'fd00:ec2::254',                  // AWS IPv6 metadata
 ]);
 
-// ─── Blocked IP patterns ──────────────────────────────────────────────────────
+// ─── Blocked IP ranges ────────────────────────────────────────────────────────
 
-const BLOCKED_IP_PATTERNS = [
-  // IPv4 private / reserved ranges
-  /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/,                    // RFC-1918 Class A
-  /^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/,        // RFC-1918 Class B
-  /^192\.168\.\d{1,3}\.\d{1,3}$/,                        // RFC-1918 Class C
-  /^169\.254\.\d{1,3}\.\d{1,3}$/,                        // Link-local (incl. metadata)
-  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/, // Shared address (RFC-6598)
-  /^192\.0\.2\.\d{1,3}$/,                                // TEST-NET-1 (RFC-5737)
-  /^198\.51\.100\.\d{1,3}$/,                             // TEST-NET-2 (RFC-5737)
-  /^203\.0\.113\.\d{1,3}$/,                              // TEST-NET-3 (RFC-5737)
-  /^198\.(18|19)\.\d{1,3}\.\d{1,3}$/,                   // Benchmarking (RFC-2544)
-  /^240\.\d{1,3}\.\d{1,3}\.\d{1,3}$/,                   // Reserved
-  /^255\.255\.255\.255$/,                                 // Broadcast
-  /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/,                   // Loopback full range
-  /^0\.\d{1,3}\.\d{1,3}\.\d{1,3}$/,                     // "This" network
-  // IPv6 private / reserved
-  /^fc[0-9a-f]{2}:/i,                                    // ULA
-  /^fd[0-9a-f]{2}:/i,                                    // ULA
-  /^fe80:/i,                                             // Link-local
-  /^::1$/,                                               // Loopback
-  /^::/,                                                 // Unspecified / loopback shorthand
-];
+const BLOCKED_RANGES = new net.BlockList();
+for (const [addr, prefix] of [
+  ['0.0.0.0', 8],         // "This" network
+  ['10.0.0.0', 8],        // RFC-1918
+  ['100.64.0.0', 10],     // Shared address space (RFC-6598)
+  ['127.0.0.0', 8],       // Loopback
+  ['169.254.0.0', 16],    // Link-local, incl. cloud metadata
+  ['172.16.0.0', 12],     // RFC-1918
+  ['192.0.0.0', 24],      // IETF protocol assignments
+  ['192.0.2.0', 24],      // TEST-NET-1
+  ['192.88.99.0', 24],    // 6to4 relay anycast
+  ['192.168.0.0', 16],    // RFC-1918
+  ['198.18.0.0', 15],     // Benchmarking
+  ['198.51.100.0', 24],   // TEST-NET-2
+  ['203.0.113.0', 24],    // TEST-NET-3
+  ['224.0.0.0', 4],       // Multicast
+  ['240.0.0.0', 4],       // Reserved + broadcast
+] as const) BLOCKED_RANGES.addSubnet(addr, prefix, 'ipv4');
+for (const [addr, prefix] of [
+  ['::', 128],            // Unspecified
+  ['::1', 128],           // Loopback
+  ['64:ff9b::', 96],      // NAT64 (can wrap private IPv4)
+  ['64:ff9b:1::', 48],    // Local-use NAT64
+  ['100::', 64],          // Discard-only
+  ['2001:db8::', 32],     // Documentation
+  ['2002::', 16],         // 6to4 (can wrap private IPv4)
+  ['fc00::', 7],          // Unique local
+  ['fe80::', 10],         // Link-local
+  ['ff00::', 8],          // Multicast
+] as const) BLOCKED_RANGES.addSubnet(addr, prefix, 'ipv6');
 
-// Allowed ports for public web URLs (anything else is suspicious)
-const ALLOWED_PORTS = new Set(['', '80', '443', '8080', '8443', '3000', '4000', '5000']);
+/** Ports a page may load from; anything else is treated as internal probing. */
+export const ALLOWED_PORTS = new Set(['', '80', '443', '8080', '8443', '3000', '4000', '5000']);
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -58,27 +68,46 @@ export type ValidationResult =
   | { ok: true; url: string }
   | { ok: false; error: string };
 
-function normalizeIpLiteral(ip: string): string {
-  const normalized = ip.trim().toLowerCase();
-  if (normalized.startsWith('::ffff:')) {
-    return normalized.slice('::ffff:'.length);
-  }
-  return normalized;
+/** Unwrap IPv4-mapped IPv6 (::ffff:7f00:1 or ::ffff:127.0.0.1) to plain IPv4. */
+function unmapIpv4(ip: string): string {
+  const m = ip.match(/^::ffff:(.+)$/i);
+  if (!m) return ip;
+  if (net.isIPv4(m[1])) return m[1];
+  const hex = m[1].match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+  if (!hex) return ip;
+  const a = parseInt(hex[1], 16);
+  const b = parseInt(hex[2], 16);
+  return `${a >> 8}.${a & 255}.${b >> 8}.${b & 255}`;
 }
 
+/** True for any address that is not plainly public. Non-IP strings return false. */
 export function isBlockedIpLiteral(ip: string): boolean {
-  return BLOCKED_IP_PATTERNS.some((re) => re.test(normalizeIpLiteral(ip)));
+  const addr = unmapIpv4(ip.trim().toLowerCase().replace(/^\[|\]$/g, ''));
+  const family = net.isIP(addr);
+  if (family === 4) return BLOCKED_RANGES.check(addr, 'ipv4');
+  if (family === 6) return BLOCKED_RANGES.check(addr, 'ipv6');
+  return false;
+}
+
+/** Resolve a hostname and return its addresses, or null if any of them is blocked. */
+export async function resolvePublicAddresses(hostname: string): Promise<LookupAddress[] | null> {
+  const host = hostname.replace(/^\[|\]$/g, '');
+  if (net.isIP(host)) {
+    return isBlockedIpLiteral(host) ? null : [{ address: host, family: net.isIP(host) }];
+  }
+  if (BLOCKED_HOSTNAMES.has(host.toLowerCase())) return null;
+  try {
+    const records = await dns.lookup(host, { all: true, verbatim: true });
+    if (records.length === 0) return null;
+    return records.some((r) => isBlockedIpLiteral(r.address)) ? null : records;
+  } catch {
+    // If DNS fails, fail closed to avoid scanning unknown/internal targets.
+    return null;
+  }
 }
 
 export async function resolvesToPrivateOrReservedIp(hostname: string): Promise<boolean> {
-  try {
-    const records = await dns.lookup(hostname, { all: true, verbatim: true });
-    if (records.length === 0) return true;
-    return records.some((record) => isBlockedIpLiteral(record.address));
-  } catch {
-    // If DNS fails, fail closed to avoid scanning unknown/internal targets.
-    return true;
-  }
+  return (await resolvePublicAddresses(hostname)) === null;
 }
 
 // ─── Validator ────────────────────────────────────────────────────────────────

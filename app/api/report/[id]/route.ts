@@ -5,6 +5,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getReport } from '@/lib/db';
+import { isReportId } from '@/lib/rate-limit';
 
 export async function GET(
   _req: NextRequest,
@@ -12,7 +13,7 @@ export async function GET(
 ) {
   const { id } = await params;
 
-  if (!id || typeof id !== 'string' || id.length > 64) {
+  if (!isReportId(id)) {
     return NextResponse.json({ error: 'Invalid report ID.' }, { status: 400 });
   }
 
@@ -21,5 +22,5 @@ export async function GET(
     return NextResponse.json({ error: 'Report not found.' }, { status: 404 });
   }
 
-  return NextResponse.json(report);
+  return NextResponse.json(report, { headers: { 'Cache-Control': 'private, no-store' } });
 }

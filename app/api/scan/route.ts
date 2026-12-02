@@ -8,26 +8,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { validateUrl, resolvesToPrivateOrReservedIp } from '@/lib/validate-url';
 import { scanPage }           from '@/lib/scanner';
 import { saveReport }         from '@/lib/db';
-import { isRateLimited, retryAfterSeconds } from '@/lib/rate-limit';
+import { scanLimiter, claimBrowserSlot, clientKey } from '@/lib/rate-limit';
 
 // Tell Next.js this route may take a while (Vercel: max function duration)
 export const maxDuration = 60; // seconds
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
-
-const TRUST_PROXY_HEADERS = process.env.TRUST_PROXY_HEADERS === 'true';
-
-/** Resolve client IP conservatively; forwarded headers are opt-in only. */
-function getClientIp(req: NextRequest): string {
-  if (TRUST_PROXY_HEADERS) {
-    return (
-      req.headers.get('x-real-ip') ??
-      req.headers.get('x-forwarded-for')?.split(',')[0].trim() ??
-      '127.0.0.1'
-    );
-  }
-  return '127.0.0.1';
-}
 
 /** Add hardened security headers to every response from this route. */
 function withSecurityHeaders(res: NextResponse): NextResponse {
@@ -41,11 +27,11 @@ function withSecurityHeaders(res: NextResponse): NextResponse {
 // ─── Route handler ────────────────────────────────────────────────────────────
 
 export async function POST(req: NextRequest) {
-  const ip = getClientIp(req);
+  const key = clientKey(req);
 
   // ── Rate limiting ─────────────────────────────────────────────
-  if (isRateLimited(ip)) {
-    const retry = retryAfterSeconds(ip);
+  if (scanLimiter.isLimited(key)) {
+    const retry = scanLimiter.retryAfter(key);
     return withSecurityHeaders(
       NextResponse.json(
         { error: `Too many scans. Please wait ${retry}s before trying again.` },
@@ -66,9 +52,17 @@ export async function POST(req: NextRequest) {
   }
 
   // ── Parse body ────────────────────────────────────────────────
+  // Read as text and re-check size: chunked requests carry no content-length.
   let body: { url?: unknown };
   try {
-    body = await req.json();
+    const raw = await req.text();
+    if (raw.length > 4_096) {
+      return withSecurityHeaders(
+        NextResponse.json({ error: 'Request body is too large.' }, { status: 413 })
+      );
+    }
+    body = JSON.parse(raw);
+    if (!body || typeof body !== 'object') throw new Error('not an object');
   } catch {
     return withSecurityHeaders(
       NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 })
@@ -95,6 +89,16 @@ export async function POST(req: NextRequest) {
   }
 
   // ── Scan ──────────────────────────────────────────────────────
+  const release = claimBrowserSlot();
+  if (!release) {
+    return withSecurityHeaders(
+      NextResponse.json(
+        { error: 'The scanner is busy right now. Please try again in a moment.' },
+        { status: 503, headers: { 'Retry-After': '15' } }
+      )
+    );
+  }
+
   try {
     const report = await scanPage(result.url);
 
@@ -111,5 +115,7 @@ export async function POST(req: NextRequest) {
         { status: 500 }
       )
     );
+  } finally {
+    release();
   }
 }

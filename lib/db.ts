@@ -32,16 +32,31 @@ db.exec(`
     ON reports (created_at DESC);
 `);
 
+/**
+ * Reports are shareable by link, so they should not live forever.
+ * REPORT_TTL_DAYS sets how long they are kept (default 90; 0 keeps them forever).
+ */
+const TTL_DAYS = Number(process.env.REPORT_TTL_DAYS ?? 90);
+const TTL_MS = Number.isFinite(TTL_DAYS) && TTL_DAYS > 0 ? TTL_DAYS * 86_400_000 : 0;
+
 // Prepared statements
 const stmtInsert = db.prepare(
   'INSERT INTO reports (id, url, data, created_at) VALUES (?, ?, ?, ?)'
 );
 const stmtGet = db.prepare(
-  'SELECT data FROM reports WHERE id = ?'
+  'SELECT data FROM reports WHERE id = ? AND created_at >= ?'
 );
+const stmtPrune = db.prepare('DELETE FROM reports WHERE created_at < ?');
+
+function cutoff(): number {
+  return TTL_MS ? Date.now() - TTL_MS : 0;
+}
+
+if (TTL_MS) stmtPrune.run(cutoff());
 
 export function saveReport(report: ReportData): void {
   stmtInsert.run(report.id, report.url, JSON.stringify(report), Date.now());
+  if (TTL_MS) stmtPrune.run(cutoff());
 }
 
 function normalizeReportRow(data: ReportData): ReportData {
@@ -84,7 +99,7 @@ function normalizeReportRow(data: ReportData): ReportData {
 }
 
 export function getReport(id: string): ReportData | null {
-  const row = stmtGet.get(id) as { data: string } | undefined;
+  const row = stmtGet.get(id, cutoff()) as { data: string } | undefined;
   if (!row) return null;
   try {
     return normalizeReportRow(JSON.parse(row.data) as ReportData);

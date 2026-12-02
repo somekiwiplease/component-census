@@ -4,7 +4,8 @@
  * screenshots, then returns a fully structured ReportData object.
  */
 
-import { chromium, type Page } from 'playwright';
+import { chromium, type Browser, type Page } from 'playwright';
+import { startEgressProxy, chromiumArgs } from './egress-proxy';
 import { v4 as uuidv4 } from 'uuid';
 import type {
   ReportData,
@@ -1045,18 +1046,19 @@ async function extractComponents(page: Page): Promise<ComponentGroup[]> {
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 export async function scanPage(url: string): Promise<ReportData> {
-  const browser = await chromium.launch({
-    headless: true,
-    args: [
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
-      '--disable-dev-shm-usage',
-      '--disable-gpu',
-    ],
-  });
+  // Every request the browser makes (redirects, frames, scripts, sockets)
+  // goes through the egress proxy, which refuses private addresses.
+  const proxy = await startEgressProxy();
+  let browser: Browser | undefined;
 
   try {
-    const page = await browser.newPage();
+    browser = await chromium.launch({
+      headless: true,
+      args: chromiumArgs(),
+      proxy: { server: proxy.server },
+    });
+    const context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false });
+    const page = await context.newPage();
 
     // Reasonable viewport
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -1096,6 +1098,7 @@ export async function scanPage(url: string): Promise<ReportData> {
       components,
     };
   } finally {
-    await browser.close();
+    await browser?.close().catch(() => {});
+    await proxy.close();
   }
 }

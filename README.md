@@ -21,11 +21,6 @@ Drop any URL and it returns a structured, scrollable report of every design deci
 
 The goal is a neutral inventory. No scoring, no suggestions, no opinions. Just a clean document you can share, download as PDF, or reference while building.
 
-![ComponentCensus home](public/home.png)
-
-![ComponentCensus demo](public/demo.gif)
-
-
 ## What's in a report
 
 **Tokens** — the visual atoms of the page
@@ -81,6 +76,22 @@ Reports are saved to `./data/reports.db` — created automatically, git-ignored.
   `rm -rf .next node_modules package-lock.json && npm install && npx playwright install chromium && npm run dev`
   If it still appears, stop and restart once (`Ctrl+C`, then `npm run dev`).
 
+
+## Configuration
+
+All optional. Set them as environment variables.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `TRUST_PROXY_HEADERS` | `false` | Set `true` behind a reverse proxy so limits apply per visitor (uses the right-most `X-Forwarded-For` entry). Without it, limits are shared by everyone. |
+| `MAX_CONCURRENT_BROWSERS` | `2` | How many headless browsers (scans + PDF exports) may run at once. |
+| `REPORT_TTL_DAYS` | `90` | Reports older than this are deleted. `0` keeps them forever. |
+| `INTERNAL_APP_URL` | `http://127.0.0.1:$PORT` | Where the PDF exporter loads reports from. |
+| `CHROMIUM_NO_SANDBOX` | `false` | Only for containers that cannot run Chromium's sandbox. Prefer running as a non-root user instead. |
+
+### How scanning stays contained
+
+The headless browser sends every request through a small local proxy (`lib/egress-proxy.ts`) that refuses private, loopback, link-local and cloud-metadata addresses. That covers redirects, iframes, scripts and WebSockets, not just the URL you typed, and the proxy connects to the exact address it checked, so DNS rebinding cannot slip past it.
 
 ## Stack
 
