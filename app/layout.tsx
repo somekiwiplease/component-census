@@ -1,36 +1,35 @@
 import type { Metadata } from "next";
-import { Syne, DM_Sans } from "next/font/google";
+import { headers } from "next/headers";
+import { Geist } from "next/font/google";
 import "./globals.css";
+import "./report.css";
 
-const syne = Syne({
+const sans = Geist({
   subsets: ["latin"],
-  variable: "--font-syne",
-  weight: ["400", "500", "600", "700", "800"],
-});
-
-const dmSans = DM_Sans({
-  subsets: ["latin"],
-  variable: "--font-dm-sans",
+  variable: "--font-sans",
   weight: ["300", "400", "500"],
 });
 
 export const metadata: Metadata = {
-  title: "Component Census — Inventory every design element on any page",
+  title: "Component Census — Every design token and component on a page",
   description:
-    "Paste any URL and get a full visual inventory of every UI component and design token in use. Free, open source.",
+    "Paste any URL and get a full inventory of every UI component and design token in use. Free, open source.",
   openGraph: {
     title: "Component Census",
-    description: "Inventory every design element on any page.",
+    description: "Every design token and component on a page, in one report.",
     type: "website",
   },
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
+  // Reading headers renders each request dynamically, so Next.js can stamp
+  // the per-request CSP nonce (set in middleware.ts) onto its scripts.
+  await headers();
   return (
-    <html lang="en" className={`${syne.variable} ${dmSans.variable}`}>
-      <body className="antialiased">{children}</body>
+    <html lang="en" className={sans.variable}>
+      <body>{children}</body>
     </html>
   );
 }

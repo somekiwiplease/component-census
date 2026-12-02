@@ -1,24 +1,99 @@
 "use client";
 
-import { useState, FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import Masthead, { GitHubIcon } from "./Masthead";
+import { REPO_URL } from "@/lib/ledger";
 
 const EXAMPLES = ["stripe.com", "linear.app", "vercel.com"];
 
-const S = {
-  fcard: {
-    background: "#141414",
-    border: "1px solid #1E1E1E",
-    borderRadius: 12,
-    padding: "14px 18px",
-  } as React.CSSProperties,
-  flabel: {
-    fontSize: 10,
-    color: "#444",
-    marginBottom: 8,
-    letterSpacing: "0.06em",
-    textTransform: "uppercase" as const,
+const FEATURES: { name: string; desc: string; preview: ReactNode }[] = [
+  {
+    name: "Colors",
+    desc: "Every hex value, grouped and sorted by how often it's used.",
+    preview: (
+      <div className="pv-swatches">
+        {["#2b2a26", "#8a6f5a", "#c4a98c", "#e6dccd", "#7d9177"].map((c) => (
+          <span key={c} style={{ background: c }} />
+        ))}
+      </div>
+    ),
   },
-};
+  {
+    name: "Typography",
+    desc: "Families, weights and the full size scale with line heights.",
+    preview: (
+      <div className="pv-type">
+        {[40, 28, 18, 13].map((s) => (
+          <div key={s} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <b style={{ fontSize: s }}>Ag</b>
+            <small>{s}px</small>
+          </div>
+        ))}
+      </div>
+    ),
+  },
+  {
+    name: "Spacing",
+    desc: "Padding, margin and gap values drawn at actual size.",
+    preview: (
+      <div className="pv-bars">
+        {[4, 8, 16, 24, 40].map((n) => (
+          <div key={n}><span style={{ width: 22 }}>{n}</span><i style={{ width: n * 2.6 }} /></div>
+        ))}
+      </div>
+    ),
+  },
+  {
+    name: "Radii & shadows",
+    desc: "Corner radii at real size and every box-shadow rendered.",
+    preview: (
+      <div style={{ display: "flex", gap: 18, alignItems: "center" }}>
+        <div className="pv-radii">
+          {[2, 8, 999].map((r) => <span key={r} style={{ borderRadius: r }} />)}
+        </div>
+        <div className="pv-shadows">
+          <span style={{ boxShadow: "0 1px 2px rgba(43,42,38,.06), 0 10px 24px -6px rgba(43,42,38,.18)" }} />
+        </div>
+      </div>
+    ),
+  },
+  {
+    name: "Layout",
+    desc: "Grid and flex patterns, container widths and breakpoints.",
+    preview: (
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 30px)", gap: 6 }}>
+        {Array.from({ length: 8 }).map((_, i) => (
+          <span key={i} style={{ height: 22, borderRadius: 6, background: i < 4 ? "#dcd7cc" : "#fbfaf7" }} />
+        ))}
+      </div>
+    ),
+  },
+  {
+    name: "Components",
+    desc: "Buttons, inputs, cards, nav and badges, screenshotted and grouped.",
+    preview: (
+      <div className="pv-components">
+        <div className="row">
+          <span className="pv-btn" style={{ background: "#2b2a26", color: "#f7f6f2" }}>Primary</span>
+          <span className="pv-btn" style={{ border: "1px solid #d3cfc5" }}>Secondary</span>
+        </div>
+        <div className="row">
+          <span className="pv-input">name@company.com</span>
+          <span className="pv-chip">New</span>
+        </div>
+      </div>
+    ),
+  },
+];
+
+function SearchIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <circle cx="10" cy="10" r="7.25" />
+      <path d="M2.75 10h14.5M10 2.75c2 2.1 3 4.5 3 7.25s-1 5.15-3 7.25c-2-2.1-3-4.5-3-7.25s1-5.15 3-7.25z" />
+    </svg>
+  );
+}
 
 export default function ScanInput({
   onScan,
@@ -29,380 +104,127 @@ export default function ScanInput({
 }) {
   const [value, setValue] = useState("");
   const [error, setError] = useState("");
-
-  // Show API error if no local validation error is active
+  const inputRef = useRef<HTMLInputElement>(null);
   const displayError = error || scanError;
+
+  // "/" focuses the URL field from anywhere on the page.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      e.preventDefault();
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const raw = value.trim();
-    if (!raw) { setError("Enter a URL to scan."); return; }
+    if (!raw) { setError("Enter a URL to scan."); inputRef.current?.focus(); return; }
     const full = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
     try { new URL(full); } catch { setError("That doesn't look like a valid URL."); return; }
     setError("");
     onScan(full);
   }
 
+  function pickExample(ex: string) {
+    setValue(ex);
+    setError("");
+    inputRef.current?.focus();
+  }
+
   return (
-    <>
-      <style>{`
-        @keyframes floatA { 0%,100%{transform:translateY(0) rotate(-4deg)} 50%{transform:translateY(-12px) rotate(-2deg)} }
-        @keyframes floatB { 0%,100%{transform:translateY(0) rotate(6deg)}  50%{transform:translateY(-8px) rotate(4deg)}  }
-        @keyframes floatC { 0%,100%{transform:translateY(0) rotate(-2deg)} 50%{transform:translateY(-14px) rotate(2deg)} }
-        @keyframes floatD { 0%,100%{transform:translateY(0) rotate(3deg)}  50%{transform:translateY(-10px) rotate(5deg)} }
-        @keyframes floatE { 0%,100%{transform:translateY(0) rotate(-5deg)} 50%{transform:translateY(-16px) rotate(-3deg)} }
-        @keyframes fadeUp { from{opacity:0;transform:translateY(14px)} to{opacity:1;transform:translateY(0)} }
+    <div className="home">
+      <Masthead>
+        <a className="btn btn--ghost btn--sm" href={REPO_URL} target="_blank" rel="noopener noreferrer">
+          <GitHubIcon /> <span className="hide-sm">GitHub</span>
+        </a>
+      </Masthead>
 
-        /* Tablet 601–1100px — shrink floaters to corners */
-        @media (max-width:1100px) and (min-width:601px) {
-          .f-colors  { top:12px!important; left:8px!important;  transform-origin:top left;   zoom:.72; }
-          .f-type    { top:12px!important; right:8px!important; transform-origin:top right;  zoom:.72; }
-          .f-btns    { bottom:12px!important; left:8px!important;  transform-origin:bottom left;  zoom:.72; }
-          .f-spacing { bottom:12px!important; right:8px!important; transform-origin:bottom right; zoom:.72; }
-          .f-radii   { display:none!important; }
-          .hero-content { padding-left:160px!important; padding-right:160px!important; }
-        }
+      <main className="home__main">
+        <section className="hero">
+          <span className="pill"><span className="pill__dot" />Free and open source · No sign-up</span>
+          <h1 className="hero__title">Every design decision on a page, <em>quietly catalogued.</em></h1>
+          <p className="hero__lede">
+            Paste a URL and get a full inventory of its colors, type, spacing, radii, shadows and
+            components. A neutral reference, with no scoring and no suggestions.
+          </p>
 
-        /* Mobile ≤600px — hide absolute floaters, show inline strip */
-        @media (max-width:600px) {
-          .f-abs { display:none!important; }
-          .mobile-strip { display:flex!important; }
-          .nav-inner { padding:16px 20px!important; }
-          .hero-content { padding:20px 20px!important; }
-          .footer-inner { padding:14px 20px!important; flex-direction:column!important; gap:4px!important; }
-          .input-row { flex-direction:column!important; border-radius:12px!important; }
-          .input-row input { border-bottom:1px solid #2A2A2A; }
-          .input-row button { width:100%!important; justify-content:center; }
-        }
-      `}</style>
-
-      {/* ── Page shell: exactly the viewport, no scroll ── */}
-      <div style={{
-        height: "100dvh",
-        width: "100vw",
-        overflow: "hidden",
-        display: "flex",
-        flexDirection: "column",
-        background: "#0A0A0A",
-      }}>
-
-        {/* Nav */}
-        <nav className="nav-inner" style={{
-          flexShrink: 0,
-          padding: "20px 48px",
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          borderBottom: "1px solid #141414",
-          position: "relative",
-          zIndex: 10,
-        }}>
-          <span style={{
-            fontFamily: "var(--font-syne), sans-serif",
-            fontWeight: 800, fontSize: 18,
-            letterSpacing: "-0.02em", color: "#F0F0F0",
-          }}>
-            Component<span style={{ color: "#FF4D00" }}>Census</span>
-          </span>
-          <a
-            href="https://github.com" target="_blank" rel="noopener noreferrer"
-            style={{ fontSize: 13, color: "#888", textDecoration: "none", transition: "color 0.15s" }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = "#F0F0F0")}
-            onMouseLeave={(e) => (e.currentTarget.style.color = "#888")}
-          >
-            GitHub ↗
-          </a>
-        </nav>
-
-        {/* Hero — fills all remaining vertical space */}
-        <div style={{
-          flex: 1,
-          position: "relative",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          overflow: "hidden",
-          minHeight: 0,
-        }}>
-
-          {/* ── Floating cards (desktop & tablet) ── */}
-
-          <div className="f-abs f-colors" style={{
-            position: "absolute", top: "12%", left: "5%",
-            animation: "floatA 5s ease-in-out infinite", opacity: 0.85,
-          }}>
-            <div style={S.fcard}>
-              <div style={S.flabel}>Colors</div>
-              <div style={{ display: "flex", gap: 6 }}>
-                {["#FF4D00", "#7C3AED", "#0EA5E9", "#F0F0F0"].map((c) => (
-                  <div key={c} style={{ width: 28, height: 28, borderRadius: 6, background: c }} />
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="f-abs f-type" style={{
-            position: "absolute", top: "8%", right: "6%",
-            animation: "floatB 6s ease-in-out infinite", opacity: 0.85,
-          }}>
-            <div style={{ ...S.fcard, width: 180 }}>
-              <div style={S.flabel}>Typography</div>
-              <div style={{ fontFamily: "var(--font-syne)", fontSize: 22, fontWeight: 800, lineHeight: 1 }}>Aa</div>
-              <div style={{ fontSize: 11, color: "#555", marginTop: 4 }}>Syne · 800 · 22px</div>
-            </div>
-          </div>
-
-          <div className="f-abs f-btns" style={{
-            position: "absolute", bottom: "14%", left: "4%",
-            animation: "floatC 7s ease-in-out infinite", opacity: 0.85,
-          }}>
-            <div style={S.fcard}>
-              <div style={S.flabel}>Buttons · 4 variants</div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                <span style={{ background: "#FF4D00", color: "#fff", borderRadius: 6, padding: "6px 12px", fontSize: 11, fontWeight: 600 }}>Primary</span>
-                <span style={{ border: "1px solid #333", color: "#F0F0F0", borderRadius: 6, padding: "5px 12px", fontSize: 11 }}>Secondary</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="f-abs f-spacing" style={{
-            position: "absolute", bottom: "12%", right: "5%",
-            animation: "floatD 5.5s ease-in-out infinite", opacity: 0.85,
-          }}>
-            <div style={{ ...S.fcard, width: 170 }}>
-              <div style={S.flabel}>Spacing</div>
-              <div style={{ display: "flex", alignItems: "flex-end", gap: 3 }}>
-                {[6, 10, 16, 24, 32, 40].map((h, i) => (
-                  <div key={i} style={{ width: 6, height: h, background: "#7C3AED", borderRadius: 2 }} />
-                ))}
-                <span style={{ fontSize: 10, color: "#555", marginLeft: 4, alignSelf: "center" }}>4·8·16·24</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="f-abs f-radii" style={{
-            position: "absolute", top: "28%", right: "2%",
-            animation: "floatE 8s ease-in-out infinite", opacity: 0.55,
-          }}>
-            <div style={{ ...S.fcard, width: 140 }}>
-              <div style={S.flabel}>Radii</div>
-              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                {[2, 6, 99].map((r) => (
-                  <div key={r} style={{ width: 22, height: 22, background: "#0EA5E9", borderRadius: r }} />
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {/* ── Centre content ── */}
-          <div
-            className="hero-content"
-            style={{
-              position: "relative",
-              zIndex: 2,
-              textAlign: "center",
-              padding: "0 24px",
-              width: "100%",
-              maxWidth: 680,
-              animation: "fadeUp 0.65s ease both",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              gap: "clamp(16px, 3vh, 32px)",
-            }}
-          >
-            {/* Badge */}
-            <div style={{
-              display: "inline-flex", alignItems: "center", gap: 8,
-              background: "#FF4D001A", border: "1px solid #FF4D0033",
-              borderRadius: 100, padding: "6px 16px",
-              fontSize: 11, color: "#FF4D00",
-              letterSpacing: "0.07em", textTransform: "uppercase",
-            }}>
-              <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#FF4D00", display: "inline-block" }} />
-              Open Source · Free Forever
+          <form className="scan" onSubmit={handleSubmit} noValidate>
+            <label htmlFor="scan-url" className="sr-only">Website URL</label>
+            <div className="scan__box" data-error={displayError ? "" : undefined}>
+              <span className="scan__icon"><SearchIcon /></span>
+              <input
+                ref={inputRef}
+                id="scan-url"
+                className="scan__input"
+                type="text"
+                inputMode="url"
+                value={value}
+                onChange={(e) => { setValue(e.target.value); setError(""); }}
+                placeholder="Enter a website URL, e.g. stripe.com"
+                autoComplete="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                autoFocus
+                aria-invalid={displayError ? true : undefined}
+                aria-describedby={displayError ? "scan-error" : undefined}
+              />
+              <button type="submit" className="btn btn--primary btn--lg">Scan page</button>
             </div>
 
-            {/* Headline */}
-            <h1 style={{
-              fontFamily: "var(--font-syne), sans-serif",
-              fontWeight: 800,
-              fontSize: "clamp(28px, 5vw, 62px)",
-              lineHeight: 0.93,
-              letterSpacing: "-0.04em",
-              margin: 0,
-            }}>
-              Every design element.
-              <br />
-              <span style={{ color: "#FF4D00" }}>One report.</span>
-            </h1>
+            {displayError && (
+              <p className="scan__error" id="scan-error" role="alert">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                  <path d="M8 1a7 7 0 100 14A7 7 0 008 1zm-.75 3.5h1.5v4.75h-1.5V4.5zM8 12.25a.9.9 0 110-1.8.9.9 0 010 1.8z" />
+                </svg>
+                {displayError}
+              </p>
+            )}
 
-            {/* Sub */}
-            <p style={{
-              fontWeight: 300,
-              fontSize: "clamp(14px, 1.8vw, 17px)",
-              color: "#666",
-              maxWidth: 440,
-              lineHeight: 1.65,
-              margin: 0,
-            }}>
-              Paste any URL. Get a full visual inventory of every UI component
-              and design token on that page. No install. No login.
-            </p>
-
-            {/* Mobile strip — only shown on ≤600px, inline in content flow */}
-            <div
-              className="mobile-strip"
-              style={{
-                display: "none",
-                gap: 10,
-                overflowX: "auto",
-                width: "100%",
-                WebkitOverflowScrolling: "touch",
-                scrollbarWidth: "none",
-                justifyContent: "flex-start",
-              }}
-            >
-              {[
-                {
-                  label: "Colors",
-                  content: (
-                    <div style={{ display: "flex", gap: 4 }}>
-                      {["#FF4D00", "#7C3AED", "#0EA5E9"].map((c) => (
-                        <div key={c} style={{ width: 20, height: 20, borderRadius: 4, background: c }} />
-                      ))}
-                    </div>
-                  ),
-                },
-                {
-                  label: "Typography",
-                  content: <div style={{ fontFamily: "var(--font-syne)", fontSize: 18, fontWeight: 800 }}>Aa</div>,
-                },
-                {
-                  label: "Buttons",
-                  content: (
-                    <div style={{ background: "#FF4D00", color: "#fff", borderRadius: 5, padding: "4px 10px", fontSize: 10, fontWeight: 600 }}>
-                      Primary
-                    </div>
-                  ),
-                },
-                {
-                  label: "Radii",
-                  content: (
-                    <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
-                      {[2, 6, 99].map((r) => (
-                        <div key={r} style={{ width: 16, height: 16, background: "#0EA5E9", borderRadius: r }} />
-                      ))}
-                    </div>
-                  ),
-                },
-              ].map(({ label, content }) => (
-                <div key={label} style={{
-                  flexShrink: 0,
-                  background: "#141414",
-                  border: "1px solid #1E1E1E",
-                  borderRadius: 10,
-                  padding: "10px 14px",
-                }}>
-                  <div style={{ fontSize: 9, color: "#444", letterSpacing: "0.06em", textTransform: "uppercase", marginBottom: 6 }}>
-                    {label}
-                  </div>
-                  {content}
-                </div>
-              ))}
-            </div>
-
-            {/* Input */}
-            <form onSubmit={handleSubmit} style={{ width: "100%", maxWidth: 580 }}>
-              <div
-                className="input-row"
-                style={{
-                  display: "flex",
-                  background: "#141414",
-                  border: `1px solid ${displayError ? "#FF4D00" : "#2A2A2A"}`,
-                  borderRadius: 12,
-                  overflow: "hidden",
-                  transition: "border-color 0.2s",
-                }}
-              >
-                <input
-                  type="text"
-                  value={value}
-                  onChange={(e) => { setValue(e.target.value); setError(""); }}
-                  placeholder="stripe.com"
-                  autoComplete="off"
-                  spellCheck={false}
-                  style={{
-                    flex: 1, minWidth: 0,
-                    background: "transparent", border: "none", outline: "none",
-                    padding: "17px 20px", fontSize: 16,
-                    color: "#F0F0F0", fontFamily: "var(--font-dm-sans), sans-serif",
-                  }}
-                />
-                <button
-                  type="submit"
-                  style={{
-                    flexShrink: 0,
-                    background: "#FF4D00", color: "#fff",
-                    border: "none", padding: "17px 26px",
-                    fontSize: 15, fontFamily: "var(--font-syne), sans-serif",
-                    fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap",
-                    transition: "background 0.15s",
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = "#E03D00")}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = "#FF4D00")}
-                >
-                  Run Census →
-                </button>
-              </div>
-
-              {displayError && (
-                <p style={{ color: "#FF4D00", fontSize: 13, marginTop: 8, textAlign: "left", fontFamily: "var(--font-dm-sans)" }}>
-                  {displayError}
-                </p>
-              )}
-
-              <div style={{ display: "flex", gap: 8, marginTop: 14, justifyContent: "center", alignItems: "center", flexWrap: "wrap" }}>
-                <span style={{ fontSize: 12, color: "#333" }}>Try:</span>
+            <div className="scan__below">
+              <div className="examples">
+                <span>Try</span>
                 {EXAMPLES.map((ex) => (
-                  <button
-                    key={ex}
-                    type="button"
-                    onClick={() => setValue(ex)}
-                    style={{
-                      background: "none", border: "1px solid #222",
-                      borderRadius: 100, padding: "4px 14px",
-                      fontSize: 12, color: "#555", cursor: "pointer",
-                      fontFamily: "var(--font-dm-sans)", transition: "all 0.15s",
-                    }}
-                    onMouseEnter={(e) => { e.currentTarget.style.borderColor = "#FF4D00"; e.currentTarget.style.color = "#FF4D00"; }}
-                    onMouseLeave={(e) => { e.currentTarget.style.borderColor = "#222"; e.currentTarget.style.color = "#555"; }}
-                  >
-                    {ex}
-                  </button>
+                  <button key={ex} type="button" className="example" onClick={() => pickExample(ex)}>{ex}</button>
                 ))}
               </div>
-            </form>
+              <span className="hide-sm">Press <span className="kbd">/</span> to focus</span>
+            </div>
+          </form>
+        </section>
 
+        <section className="features" aria-labelledby="features-title">
+          <div className="features__head">
+            <div>
+              <h2 className="features__title" id="features-title">What&rsquo;s in a report</h2>
+              <p className="features__sub">One scrollable page you can share as a link or download as a PDF.</p>
+            </div>
           </div>
-        </div>
+          <div className="features__grid">
+            {FEATURES.map((f) => (
+              <div className="panel feature" key={f.name}>
+                <div className="feature__preview" aria-hidden="true">{f.preview}</div>
+                <div className="feature__body">
+                  <div className="feature__name">{f.name}</div>
+                  <p className="feature__desc">{f.desc}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      </main>
 
-        {/* Footer */}
-        <footer className="footer-inner" style={{
-          flexShrink: 0,
-          padding: "16px 48px",
-          borderTop: "1px solid #111",
-          display: "flex",
-          justifyContent: "space-between",
-          fontSize: 12,
-          color: "#555",
-          fontFamily: "var(--font-dm-sans)",
-        }}>
-          <span>ComponentCensus</span>
-          <span>Open source · MIT License</span>
-        </footer>
-
-      </div>
-    </>
+      <footer className="footer">
+        <span>Reports are stored locally in ./data.</span>
+        <span>
+          <a href={REPO_URL} target="_blank" rel="noopener noreferrer">Component Census</a> · MIT License
+        </span>
+      </footer>
+    </div>
   );
 }

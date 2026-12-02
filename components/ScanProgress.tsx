@@ -1,97 +1,83 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Masthead from "./Masthead";
 
+// The scan is a single request, so these steps advance on a timer and the
+// last one holds until the response arrives.
 const STEPS = [
-  "Opening page in browser",
-  "Extracting color tokens",
+  "Opening the page in a headless browser",
+  "Extracting colors",
   "Mapping typography",
-  "Reading spacing & radii",
+  "Reading spacing, radii and shadows",
   "Finding buttons",
-  "Finding inputs & forms",
-  "Finding cards & containers",
+  "Finding inputs and forms",
+  "Finding cards and containers",
   "Finding navigation",
-  "Clustering similar components",
+  "Grouping similar components",
   "Building your report",
 ];
 
+function hostOf(url: string) {
+  try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return url; }
+}
+
+function Check() {
+  return (
+    <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <path d="M2.5 6.2l2.3 2.3 4.7-5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 export default function ScanProgress({ url }: { url: string }) {
   const [step, setStep] = useState(0);
-  const [dots, setDots] = useState("");
+  const [elapsed, setElapsed] = useState(0);
 
   useEffect(() => {
+    const start = Date.now();
     const si = setInterval(() => setStep((s) => Math.min(s + 1, STEPS.length - 1)), 1800);
-    const di = setInterval(() => setDots((d) => (d.length >= 3 ? "" : d + ".")), 400);
-    return () => { clearInterval(si); clearInterval(di); };
+    const ti = setInterval(() => setElapsed(Math.floor((Date.now() - start) / 1000)), 250);
+    return () => { clearInterval(si); clearInterval(ti); };
   }, []);
 
-  const progress = ((step + 1) / STEPS.length) * 100;
+  const pct = Math.round(((step + 0.5) / STEPS.length) * 100);
 
   return (
-    <>
-      <style>{`
-        @keyframes spin    { to { transform: rotate(360deg); } }
-      `}</style>
-
-      <div style={{
-        minHeight: "100vh",
-        background: "#0A0A0A",
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: "40px 24px",
-        fontFamily: "var(--font-dm-sans), sans-serif",
-      }}>
-
-        {/* Logo */}
-        <div style={{
-          fontFamily: "var(--font-syne), sans-serif",
-          fontWeight: 800,
-          fontSize: 18,
-          letterSpacing: "-0.02em",
-          marginBottom: 64,
-          color: "#2A2A2A",
-        }}>
-          Component<span style={{ color: "#FF4D00" }}>Census</span>
-        </div>
-
-        <div style={{ width: "100%", maxWidth: 440, textAlign: "center" }}>
-
-          {/* Spinner orb */}
-          <div style={{
-            width: 72,
-            height: 72,
-            borderRadius: "50%",
-            background: "conic-gradient(from 0deg, #FF4D00, #7C3AED, #0EA5E9, #FF4D00)",
-            margin: "0 auto 44px",
-            animation: "spin 2.5s linear infinite",
-            boxShadow: "0 0 40px #FF4D0033",
-          }} />
-
-          <p style={{ fontSize: 11, color: "#333", letterSpacing: "0.07em", textTransform: "uppercase", marginBottom: 10 }}>
-            Scanning
-          </p>
-          <p style={{ fontSize: 13, color: "#FF4D00", marginBottom: 36, wordBreak: "break-all", fontWeight: 500 }}>
-            {url}
-          </p>
-
-          {/* Progress bar */}
-          <div style={{ width: "100%", height: 2, background: "#1A1A1A", borderRadius: 2, marginBottom: 18, overflow: "hidden" }}>
-            <div style={{
-              height: "100%",
-              width: `${progress}%`,
-              background: "linear-gradient(90deg, #FF4D00, #7C3AED)",
-              borderRadius: 2,
-              transition: "width 1.6s ease",
-            }} />
+    <div className="status">
+      <Masthead />
+      <main className="status__main">
+        <div className="panel status__card" aria-live="polite">
+          <div className="status__top">
+            <div className="status__label">
+              <span>Scanning</span>
+              <span className="mono num">{elapsed}s</span>
+            </div>
+            <h1 className="status__title">{hostOf(url)}</h1>
+            <div className="status__url">{url}</div>
+            <div className="progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+              <div className="progress__bar" style={{ width: `${pct}%` }} />
+            </div>
           </div>
 
-          <p style={{ fontSize: 14, color: "#555", minHeight: 22 }}>
-            {STEPS[step]}{dots}
+          <ol className="steps">
+            {STEPS.map((label, i) => {
+              const state = i < step ? "done" : i === step ? "current" : "todo";
+              return (
+                <li key={label} data-state={state} aria-current={state === "current" ? "step" : undefined}>
+                  <span className="step-icon">{state === "done" && <Check />}</span>
+                  {label}
+                </li>
+              );
+            })}
+          </ol>
+
+          <p className="status__note">
+            Most pages take 10–40 seconds. Some sites block headless browsers or require a login; if
+            that happens you&rsquo;ll see the reason on the home page.
           </p>
         </div>
-      </div>
-    </>
+      </main>
+    </div>
   );
 }

@@ -1,2013 +1,981 @@
 "use client";
 
-import { useState, useEffect, type CSSProperties } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import type {
   ReportData,
   ComponentGroup,
-  ComponentItem,
   ColorToken,
   CssVarEntry,
   GradientToken,
   LayoutData,
 } from "@/lib/types";
+import { COMPONENT_SECTIONS, TOKEN_SECTIONS, slugId, type LedgerSection } from "@/lib/ledger";
+import Link from "next/link";
+import { LogoMark, Wordmark } from "./Masthead";
 
 /* ─── Helpers ──────────────────────────────────────────────────── */
 
 function formatDate(iso: string) {
-  return new Date(iso).toLocaleDateString("en-US", {
-    year: "numeric", month: "long", day: "numeric",
-  });
+  return new Date(iso).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
 }
 
-function countComponents(groups: ComponentGroup[]) {
-  return groups.reduce((acc, g) => acc + g.clusters.flat().length, 0);
+function formatTime(iso: string) {
+  return new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 }
+
+function hostOf(url: string) {
+  try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return url; }
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 const CATEGORY_LABELS: Record<string, string> = {
-  color: "Colors",
-  colours: "Colors",
-  fg: "Foreground",
-  bg: "Background",
-  background: "Background",
-  text: "Typography",
-  font: "Typography",
-  type: "Typography",
-  size: "Sizing",
-  space: "Spacing",
-  spacing: "Spacing",
-  spacer: "Spacing",
-  gap: "Spacing",
-  radius: "Radius",
-  rounded: "Radius",
-  shadow: "Shadows",
-  elevation: "Shadows",
-  border: "Borders",
-  stroke: "Borders",
-  motion: "Motion",
-  duration: "Motion",
-  transition: "Motion",
-  ease: "Motion",
-  z: "Z-Index",
-  layer: "Z-Index",
-  breakpoint: "Breakpoints",
-  screen: "Breakpoints",
-  blade: "Layout",
-  grid: "Layout",
+  color: "Colors", colours: "Colors", fg: "Foreground", bg: "Background", background: "Background",
+  text: "Typography", font: "Typography", type: "Typography", size: "Sizing",
+  space: "Spacing", spacing: "Spacing", spacer: "Spacing", gap: "Spacing",
+  radius: "Radius", rounded: "Radius", shadow: "Shadows", elevation: "Shadows",
+  border: "Borders", stroke: "Borders", motion: "Motion", duration: "Motion", transition: "Motion", ease: "Motion",
+  z: "Z-Index", layer: "Z-Index", breakpoint: "Breakpoints", screen: "Breakpoints", blade: "Layout", grid: "Layout",
 };
 
 const CSS_VAR_GROUP_ORDER = [
-  "Colors",
-  "Background",
-  "Foreground",
-  "Typography",
-  "Spacing",
-  "Radius",
-  "Shadows",
-  "Borders",
-  "Motion",
-  "Z-Index",
-  "Layout",
-  "Breakpoints",
+  "Colors", "Background", "Foreground", "Typography", "Spacing", "Radius",
+  "Shadows", "Borders", "Motion", "Z-Index", "Layout", "Breakpoints",
 ] as const;
+
+const THIRD_PARTY_PREFIXES = [
+  "--osano-", "--cookieconsent-", "--onetrust-", "--intercom-", "--hubspot-", "--drift-", "--zendesk-", "--gtm-",
+];
+const isThirdParty = (name: string) => THIRD_PARTY_PREFIXES.some((p) => name.startsWith(p));
 
 function cssVarCategorySegment(name: string): string {
   const n = name.trim();
   if (!n.startsWith("--")) return "other";
   const rest = n.slice(2);
   const dash = rest.indexOf("-");
-  const seg = (dash === -1 ? rest : rest.slice(0, dash)).toLowerCase();
-  return seg || "other";
+  return (dash === -1 ? rest : rest.slice(0, dash)).toLowerCase() || "other";
 }
 
-const THIRD_PARTY_PREFIXES = [
-  "--osano-",
-  "--cookieconsent-",
-  "--onetrust-",
-  "--intercom-",
-  "--hubspot-",
-  "--drift-",
-  "--zendesk-",
-  "--gtm-",
-];
-
-const isThirdParty = (name: string) =>
-  THIRD_PARTY_PREFIXES.some((p) => name.startsWith(p));
-
-function groupCssVarsForRender(entries: CssVarEntry[]): {
-  label: string;
-  rows: CssVarEntry[];
-  note?: string;
-}[] {
+function groupCssVars(entries: CssVarEntry[]) {
   const firstParty = entries.filter((e) => !isThirdParty(e.name));
   const thirdParty = entries.filter((e) => isThirdParty(e.name));
-
-  const mergeKeyToRows = new Map<string, CssVarEntry[]>();
+  const byLabel = new Map<string, CssVarEntry[]>();
   for (const e of firstParty) {
     const seg = cssVarCategorySegment(e.name);
-    const friendly =
-      CATEGORY_LABELS[seg] ?? seg.charAt(0).toUpperCase() + seg.slice(1);
-    if (!mergeKeyToRows.has(friendly)) mergeKeyToRows.set(friendly, []);
-    mergeKeyToRows.get(friendly)!.push(e);
+    const label = CATEGORY_LABELS[seg] ?? seg.charAt(0).toUpperCase() + seg.slice(1);
+    if (!byLabel.has(label)) byLabel.set(label, []);
+    byLabel.get(label)!.push(e);
   }
-  const labels = [...mergeKeyToRows.keys()];
-  const ordered: string[] = [];
-  for (const g of CSS_VAR_GROUP_ORDER) {
-    if (labels.includes(g)) ordered.push(g);
-  }
-  const unknown = labels
-    .filter((l) => !CSS_VAR_GROUP_ORDER.includes(l as (typeof CSS_VAR_GROUP_ORDER)[number]))
-    .sort((a, b) => a.localeCompare(b));
-  ordered.push(...unknown);
-  const groups: {
-    label: string;
-    rows: CssVarEntry[];
-    note?: string;
-  }[] = ordered.map((label) => ({
+  const labels = [...byLabel.keys()];
+  const ordered = [
+    ...CSS_VAR_GROUP_ORDER.filter((g) => labels.includes(g)),
+    ...labels.filter((l) => !(CSS_VAR_GROUP_ORDER as readonly string[]).includes(l)).sort((a, b) => a.localeCompare(b)),
+  ];
+  const groups: { label: string; rows: CssVarEntry[]; note?: string }[] = ordered.map((label) => ({
     label,
-    rows: (mergeKeyToRows.get(label) ?? [])
-      .slice()
-      .sort((a, b) => a.name.localeCompare(b.name)),
+    rows: [...(byLabel.get(label) ?? [])].sort((a, b) => a.name.localeCompare(b.name)),
   }));
-
   if (thirdParty.length > 0) {
     groups.push({
-      label: "Third Party",
-      rows: thirdParty
-        .slice()
-        .sort((a, b) => a.name.localeCompare(b.name)),
-      note: "Variables from third-party scripts (analytics, consent tools, etc.)",
+      label: "Third party",
+      rows: [...thirdParty].sort((a, b) => a.name.localeCompare(b.name)),
+      note: "from analytics, consent and chat scripts",
     });
   }
-
   return groups;
 }
 
-function valueLooksLikeColor(value: string): boolean {
-  const v = value.trim();
-  return /^(#[0-9a-fA-F]{3,8}|rgb\(|rgba\()/i.test(v);
+const looksLikeColor = (v: string) => /^(#[0-9a-fA-F]{3,8}|rgba?\(|hsla?\()/i.test(v.trim());
+const isVarRef = (v: string) => v.trim().startsWith("var(");
+
+function hexToRgb(hex: string) {
+  let h = hex.replace("#", "");
+  if (h.length === 3 || h.length === 4) h = [...h.slice(0, 3)].map((c) => c + c).join("");
+  h = h.slice(0, 6);
+  return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255) as [number, number, number];
 }
 
-function valueIsVarReference(value: string): boolean {
-  return value.trim().startsWith("var(");
+function getColorCategory(hex: string, usages: string[]): string {
+  const [r, g, b] = hexToRgb(hex);
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  const s = max === min ? 0 : l > 0.5 ? (max - min) / (2 - max - min) : (max - min) / (max + min);
+
+  if (usages.length > 0 && usages.every((u) => u === "border" || u === "outline")) return "Borders";
+  if (usages.includes("background") && l > 0.85) return "Backgrounds";
+  if (l > 0.92) return "Backgrounds";
+  if (usages.includes("text") && l < 0.15) return "Text";
+  if (l < 0.08) return "Text";
+  if (s < 0.12) return "Neutrals";
+  if (s > 0.25 && l > 0.1 && l < 0.9) return "Brand";
+  if (usages.includes("background")) return "Backgrounds";
+  if (usages.includes("text")) return "Text";
+  return "Other";
 }
 
-function getLuminance(hex: string): number {
-  const r = parseInt(hex.slice(1, 3), 16) / 255;
-  const g = parseInt(hex.slice(3, 5), 16) / 255;
-  const b = parseInt(hex.slice(5, 7), 16) / 255;
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
-/** For gradient chips: treat non-hex as dark so borders stay readable */
-function gradientSwatchIsLight(cssColor: string): boolean {
-  const m = cssColor.match(/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/);
-  if (!m) return false;
-  let h = m[1];
-  if (h.length === 3) h = [...h].map((c) => c + c).join("");
-  if (h.length === 8) h = h.slice(0, 6);
-  if (h.length !== 6) return false;
-  return getLuminance(`#${h}`) > 0.5;
-}
-
-/* ─── Shared tokens ────────────────────────────────────────────── */
-const T = {
-  // typography
-  mono: "'Geist Mono', 'Fira Mono', ui-monospace, monospace",
-  sans: "'Geist', 'Inter', system-ui, sans-serif",
-  display: "'Inter Tight', 'Inter', system-ui, sans-serif",
-
-  // colors
-  ink: "#0D0D0D",
-  inkLight: "#6B6B6B",
-  inkFaint: "#ABABAB",
-  rule: "#E8E8E8",
-  ruleFaint: "#F3F3F3",
-  bg: "#FFFFFF",
-  bgOff: "#FAFAFA",
-  accent: "#FF4D00",
-
-  // spacing
-  sectionGap: 80,
-  colGap: 40,
-};
-
-const SECTIONS = [
-  { id: "cover", label: "Overview" },
-  { id: "tokens", label: "Tokens" },
-  { id: "colors", label: "Colors" },
-  { id: "gradients", label: "Gradients" },
-  { id: "typography", label: "Typography" },
-  { id: "css-vars", label: "CSS Variables" },
-  { id: "spacing", label: "Spacing" },
-  { id: "layout", label: "Layout" },
-  { id: "zindex", label: "Z-Index" },
-  { id: "breakpoints", label: "Breakpoints" },
-  { id: "radii", label: "Radii" },
-  { id: "shadows", label: "Shadows" },
-  { id: "components", label: "Components" },
-] as const;
+const COLOR_CATEGORY_ORDER = ["Brand", "Neutrals", "Backgrounds", "Text", "Borders", "Other"];
 
 const BREAKPOINT_GROUPS = [
-  { label: "Mobile", max: 767, dot: "#FF6B6B" },
-  { label: "Tablet", max: 1023, dot: "#FFB347" },
-  { label: "Desktop", max: 1439, dot: "#4ECDC4" },
-  { label: "Wide", max: Infinity, dot: "#45B7D1" },
+  { label: "Mobile", min: 0, max: 767 },
+  { label: "Tablet", min: 768, max: 1023 },
+  { label: "Desktop", min: 1024, max: 1439 },
+  { label: "Wide", min: 1440, max: Infinity },
 ] as const;
 
-function assignBreakpointGroup(px: number): number {
-  for (let i = 0; i < BREAKPOINT_GROUPS.length; i++) {
-    if (px <= BREAKPOINT_GROUPS[i].max) return i;
-  }
-  return BREAKPOINT_GROUPS.length - 1;
+function breakpointValues(breakpoints: string[]) {
+  return [...new Set(
+    breakpoints
+      .map((b) => parseInt(String(b).replace(/px/gi, "").trim(), 10))
+      .filter((n) => !isNaN(n)),
+  )].sort((a, b) => a - b);
 }
 
-/* ─── Section heading ──────────────────────────────────────────── */
-function SectionHeading({ label, meta }: { label: string; meta?: string }) {
+function layoutCount(layout: LayoutData | undefined) {
+  if (!layout) return 0;
+  return layout.containers.length + layout.tokens.filter((t) => t.count > 1).length;
+}
+
+/* ─── Copy to clipboard (shared) ───────────────────────────────── */
+
+const CopyContext = createContext<(value: string, label?: string) => void>(() => {});
+const useCopy = () => useContext(CopyContext);
+
+/* ─── Long tables collapse past a limit (print always shows all) ─ */
+
+function useClip(total: number, limit = 12) {
+  const [open, setOpen] = useState(false);
+  const clipped = (i: number) => (!open && i >= limit ? "is-clipped" : undefined);
+  const toggle =
+    total > limit ? (
+      <button type="button" className="more no-print" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        {open ? "Show fewer" : `Show all ${total}`}
+      </button>
+    ) : null;
+  return { clipped, toggle };
+}
+
+/* ─── Section card ─────────────────────────────────────────────── */
+
+function Section({
+  section,
+  count,
+  unit,
+  flush,
+  num,
+  children,
+}: {
+  section: LedgerSection;
+  count: number;
+  unit: string;
+  flush?: boolean;
+  num: number;
+  children: ReactNode;
+}) {
+  const nil = count === 0;
   return (
-    <div className="section-heading" style={{
-      display: "flex",
-      alignItems: "baseline",
-      justifyContent: "space-between",
-      borderBottom: `1.5px solid ${T.ink}`,
-      paddingBottom: 10,
-      marginBottom: 32,
-    }}>
-      <span style={{
-        fontFamily: T.display,
-        fontWeight: 600,
-        fontSize: 13,
-        letterSpacing: "0.08em",
-        textTransform: "uppercase",
-        color: T.ink,
-      }}>
-        {label}
-      </span>
-      {meta && (
-        <span style={{
-          fontFamily: T.mono,
-          fontSize: 12,
-          color: T.inkFaint,
-          letterSpacing: "0.04em",
-        }}>
-          {meta}
-        </span>
-      )}
+    <section id={section.id} className={`sec${nil ? " sec--nil" : ""}`} aria-labelledby={`${section.id}-title`}>
+      <header className="sec__head">
+        <span className="sec__num" aria-hidden="true">{String(num).padStart(2, "0")}</span>
+        <h3 className="sec__title" id={`${section.id}-title`}>{section.label}</h3>
+        <span className="sec__count">{nil ? "None found" : unit}</span>
+      </header>
+      {!nil && <div className={`sec__body${flush ? " sec__body--flush" : ""}`}>{children}</div>}
+    </section>
+  );
+}
+
+/* ─── Colors ───────────────────────────────────────────────────── */
+
+function Colors({ colors }: { colors: ColorToken[] }) {
+  const copy = useCopy();
+  const groups = useMemo(() => {
+    const map = new Map<string, ColorToken[]>(COLOR_CATEGORY_ORDER.map((c) => [c, []]));
+    for (const c of colors) map.get(getColorCategory(c.hex, c.usages))!.push(c);
+    return COLOR_CATEGORY_ORDER.map((cat) => [cat, map.get(cat)!] as const).filter(([, list]) => list.length > 0);
+  }, [colors]);
+
+  return (
+    <div className="stack">
+      {groups.map(([cat, list]) => (
+        <div key={cat}>
+          <div className="subhead"><span>{cat}</span><span>{list.length}</span></div>
+          <div className="swatch-grid">
+            {list.map((c) => (
+              <button key={c.hex} type="button" className="swatch" onClick={() => copy(c.hex)} title={`Copy ${c.hex}`}>
+                <span className="swatch__chip" style={{ background: c.hex }}>
+                  <span className="swatch__copy">Copy</span>
+                </span>
+                <span className="swatch__hex">{c.hex}</span>
+                <span className="swatch__meta">
+                  <span>{c.usages.slice(0, 2).join(", ") || "—"}</span>
+                  <span>{c.count}×</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
 
-/* ─── DNA: Color palette ───────────────────────────────────────── */
-function getColorCategory(hex: string, usages: string[]): string {
-  // Convert hex to HSL to detect saturation and lightness
-  const r = parseInt(hex.slice(1, 3), 16) / 255;
-  const g = parseInt(hex.slice(3, 5), 16) / 255;
-  const b = parseInt(hex.slice(5, 7), 16) / 255;
+/* ─── Typography ───────────────────────────────────────────────── */
 
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  const l = (max + min) / 2;
-  const s = max === min ? 0 : l > 0.5
-    ? (max - min) / (2 - max - min)
-    : (max - min) / (max + min);
-
-  // Borders first — only used as border
-  if (usages.length === 1 && usages[0] === "border") return "Borders";
-  if (usages.every((u) => u === "border" || u === "outline")) return "Borders";
-
-  // Backgrounds — very light or explicitly background
-  if (usages.includes("background") && l > 0.85) return "Backgrounds";
-  if (l > 0.92) return "Backgrounds";
-
-  // Text — very dark or explicitly text
-  if (usages.includes("text") && l < 0.15) return "Text";
-  if (l < 0.08) return "Text";
-
-  // Neutrals — low saturation (greys)
-  if (s < 0.12) return "Neutrals";
-
-  // Brand — high saturation, mid luminance
-  if (s > 0.25 && l > 0.1 && l < 0.9) return "Brand";
-
-  // Fallback based on dominant usage
-  if (usages.includes("background")) return "Backgrounds";
-  if (usages.includes("text")) return "Text";
-
-  return "Other";
-}
-
-const CATEGORY_ORDER = ["Brand", "Neutrals", "Backgrounds", "Text", "Borders", "Other"];
-
-const CATEGORY_COLORS: Record<string, string> = {
-  Brand: "#FF4D00",
-  Neutrals: "#888888",
-  Backgrounds: "#4ECDC4",
-  Text: "#1a1a1a",
-  Borders: "#AAAAAA",
-  Other: "#CCCCCC",
-};
-
-function ColorPalette({ colors }: { colors: ColorToken[] }) {
-  if (colors.length === 0) return null;
-
-  // Group colors by category
-  const grouped = new Map<string, ColorToken[]>();
-  for (const order of CATEGORY_ORDER) grouped.set(order, []);
-
-  for (const color of colors) {
-    const cat = getColorCategory(color.hex, color.usages);
-    if (!grouped.has(cat)) grouped.set(cat, []);
-    grouped.get(cat)!.push(color);
-  }
-
-  // Only show categories that have colors
-  const activeGroups = CATEGORY_ORDER.filter(
-    (cat) => (grouped.get(cat) ?? []).length > 0
-  );
-
+function Typography({ fonts }: { fonts: ReportData["dna"]["fonts"] }) {
   return (
-    <div className="dna-section" style={{ marginBottom: T.sectionGap }} id="colors">
-      <SectionHeading label="Color Palette" meta={`${colors.length} values`} />
-
-      <div style={{ display: "flex", flexDirection: "column", gap: 32 }}>
-        {activeGroups.map((cat) => {
-          const catColors = grouped.get(cat) ?? [];
-          return (
-            <div key={cat}>
-              {/* Category label */}
-              <div style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                marginBottom: 16,
-              }}>
-                <div style={{
-                  width: 8,
-                  height: 8,
-                  borderRadius: "50%",
-                  background: CATEGORY_COLORS[cat],
-                  flexShrink: 0,
-                }} />
-                <span style={{
-                  fontFamily: T.mono,
-                  fontSize: 11,
-                  color: T.inkFaint,
-                  letterSpacing: "0.1em",
-                  textTransform: "uppercase",
-                }}>
-                  {cat} · {catColors.length}
-                </span>
-              </div>
-
-              {/* Swatches */}
-              <div style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fill, minmax(80px, 1fr))",
-                gap: 12,
-              }}>
-                {catColors.map((c) => {
-                  const light = getLuminance(c.hex) > 0.5;
+    <div>
+      {fonts.map((f) => {
+        const scale = [...(f.scale ?? [])].sort((a, b) => (parseFloat(b.size) || 0) - (parseFloat(a.size) || 0));
+        return (
+          <div className="family" key={f.family}>
+            <div className="family__head">
+              <span className="family__name">{f.family}</span>
+              <span className="family__meta">
+                {plural(f.weights.length, "weight")} ({f.weights.join(", ")}) · {plural(scale.length, "size")} · {f.count} uses
+              </span>
+            </div>
+            {scale.length > 0 && (
+              <div className="specimens">
+                {scale.slice(0, 8).map((row) => {
+                  const n = parseFloat(row.size);
+                  const px = !isNaN(n) && n > 0 ? n : 16;
                   return (
-                    <div key={c.hex} style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 6,
-                    }}>
-                      <div style={{
-                        height: 56,
-                        borderRadius: 6,
-                        background: c.hex,
-                        border: light ? `1px solid ${T.rule}` : "none",
-                        display: "flex",
-                        alignItems: "flex-end",
-                        padding: "6px 8px",
-                      }}>
-                        <span style={{
-                          fontFamily: T.mono,
-                          fontSize: 9,
-                          color: light
-                            ? "rgba(0,0,0,0.4)"
-                            : "rgba(255,255,255,0.6)",
-                          letterSpacing: "0.04em",
-                        }}>
-                          {c.hex}
-                        </span>
-                      </div>
-                      <div style={{
-                        fontFamily: T.sans,
-                        fontSize: 11,
-                        color: T.inkFaint,
-                        lineHeight: 1.3,
-                      }}>
-                        {c.usages.slice(0, 2).join(", ")}
-                      </div>
+                    <div className="specimen" key={row.size}>
+                      <span
+                        className="specimen__glyph"
+                        style={{ fontFamily: `'${f.family}', var(--sans)`, fontSize: Math.max(Math.min(px, 64), 13) }}
+                      >
+                        Ag
+                      </span>
+                      <span className="specimen__size">{row.size}</span>
                     </div>
                   );
                 })}
               </div>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-/* ─── DNA: Typography ──────────────────────────────────────────── */
-function Typography({ fonts }: { fonts: ReportData["dna"]["fonts"] }) {
-  if (fonts.length === 0) return null;
-
-  type Scale = ReportData["dna"]["fonts"][number]["scale"];
-
-  const sortScaleDesc = (scale: Scale) =>
-    [...scale].sort((a, b) => (parseFloat(b.size) || 0) - (parseFloat(a.size) || 0));
-
-  const tableHeaderCell: CSSProperties = {
-    fontFamily: T.mono,
-    fontSize: 11,
-    color: T.inkFaint,
-    letterSpacing: "0.1em",
-    textTransform: "uppercase",
-    borderBottom: `1px solid ${T.ruleFaint}`,
-    paddingBottom: 6,
-    marginBottom: 4,
-  };
-
-  return (
-    <div style={{ marginBottom: T.sectionGap }}>
-      <SectionHeading label="Typography" meta={`${fonts.length} ${fonts.length === 1 ? "family" : "families"}`} />
-      <div style={{ display: "flex", flexDirection: "column", gap: 0 }}>
-        {fonts.map((f, fi) => {
-          const scale = f.scale ?? [];
-          const sortedScale = sortScaleDesc(scale);
-          const specimens = sortedScale.slice(0, 8);
-
-          return (
-            <div
-              key={f.family}
-              style={{
-                padding: "24px 0",
-                borderBottom: fi < fonts.length - 1 ? `1px solid ${T.ruleFaint}` : "none",
-                display: "flex",
-                flexDirection: "column",
-                gap: 0,
-              }}
-            >
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "200px 1fr",
-                  gap: 32,
-                  alignItems: "start",
-                }}
-              >
-                <div>
-                  <div style={{ fontFamily: T.display, fontWeight: 600, fontSize: 16, color: T.ink, marginBottom: 4 }}>
-                    {f.family}
-                  </div>
-                  <div style={{ fontFamily: T.mono, fontSize: 13, color: T.inkFaint, letterSpacing: "0.04em" }}>
-                    {f.weights.join(" · ")}
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
-                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "12px 28px" }}>
-                    {specimens.map((row) => {
-                      const sizeNum = parseFloat(row.size);
-                      const n = !isNaN(sizeNum) && sizeNum > 0 ? sizeNum : 16;
-                      return (
-                        <div
-                          key={row.size}
-                          style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}
-                        >
-                          <div style={{
-                            fontFamily: `'${f.family}', sans-serif`,
-                            fontSize: Math.max(Math.min(n, 56), 16),
-                            color: T.ink,
-                            lineHeight: 1,
-                          }}>
-                            Ag
-                          </div>
-                          <div style={{ fontFamily: T.mono, fontSize: 13, color: T.inkFaint, letterSpacing: "0.04em" }}>
-                            {row.size}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {scale.length > 0 && (
-                    <div style={{ marginTop: 20 }}>
-                      <div
-                        style={{
-                          display: "grid",
-                          gridTemplateColumns: "60px 100px minmax(0, 1fr)",
-                          columnGap: 16,
-                          alignItems: "end",
-                        }}
-                      >
-                        <div style={tableHeaderCell}>Size</div>
-                        <div style={tableHeaderCell}>Line height</div>
-                        <div style={tableHeaderCell}>Letter spacing</div>
-                      </div>
-                      {sortedScale.map((row, ri) => (
-                        <div
-                          key={`${row.size}-${ri}`}
-                          style={{
-                            display: "grid",
-                            gridTemplateColumns: "60px 100px minmax(0, 1fr)",
-                            columnGap: 16,
-                            alignItems: "center",
-                            padding: "5px 0",
-                            borderBottom: `1px solid ${T.ruleFaint}`,
-                            background: ri % 2 === 0 ? T.bg : T.bgOff,
-                          }}
-                        >
-                          <div style={{ fontFamily: T.mono, fontSize: 14, color: T.ink, width: 60 }}>
-                            {row.size}
-                          </div>
-                          <div style={{ fontFamily: T.mono, fontSize: 14, color: T.inkLight, width: 100 }}>
-                            {row.lineHeight ?? "—"}
-                          </div>
-                          <div style={{ fontFamily: T.mono, fontSize: 14, color: T.inkLight }}>
-                            {row.letterSpacing ?? "—"}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-/* ─── DNA: Gradients ───────────────────────────────────────────── */
-function Gradients({ gradients }: { gradients: GradientToken[] }) {
-  if (gradients.length === 0) return null;
-
-  const typeLabel = (t: GradientToken["type"]) =>
-    t === "radial" ? "RADIAL" : t === "conic" ? "CONIC" : "LINEAR";
-
-  return (
-    <div className="dna-section" style={{ marginBottom: T.sectionGap }}>
-      <SectionHeading label="Gradients" meta={`${gradients.length}`} />
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))",
-          gap: 12,
-        }}
-      >
-        {gradients.map((g, i) => (
-          <div key={`${g.value.slice(0, 80)}-${i}`} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <div
-              style={{
-                width: "100%",
-                height: 80,
-                borderRadius: 8,
-                backgroundImage: g.value,
-                border: `1px solid ${T.rule}`,
-              }}
-            />
-            <span
-              style={{
-                fontFamily: T.mono,
-                fontSize: 11,
-                color: T.inkFaint,
-                letterSpacing: "0.08em",
-                textTransform: "uppercase",
-              }}
-            >
-              {typeLabel(g.type)}
-            </span>
-            <div style={{ display: "flex", gap: 4, marginTop: 8, flexWrap: "wrap" }}>
-              {(g.colors ?? []).map((color, j) => {
-                const isLight = gradientSwatchIsLight(color);
-                return (
-                  <div
-                    key={`${color}-${j}`}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 4,
-                      background: T.bgOff,
-                      border: `1px solid ${T.rule}`,
-                      borderRadius: 100,
-                      padding: "2px 8px 2px 4px",
-                    }}
-                  >
-                    <div
-                      style={{
-                        width: 10,
-                        height: 10,
-                        borderRadius: "50%",
-                        background: color,
-                        border: `1px solid ${isLight ? "rgba(13,13,13,0.18)" : T.rule}`,
-                        flexShrink: 0,
-                      }}
-                    />
-                    <span
-                      style={{
-                        fontFamily: T.mono,
-                        fontSize: 10,
-                        color: T.inkLight,
-                        letterSpacing: "0.03em",
-                      }}
-                    >
-                      {color.length > 20 ? `${color.slice(0, 20)}…` : color}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-/* ─── DNA: CSS variables ───────────────────────────────────────── */
-function CssVariables({ cssVars }: { cssVars?: CssVarEntry[] }) {
-  if (!cssVars || cssVars.length === 0) return null;
-  const grouped = groupCssVarsForRender(cssVars);
-
-  return (
-    <div className="dna-section" style={{ marginBottom: T.sectionGap }}>
-      <SectionHeading label="CSS Variables" meta={`${cssVars.length}`} />
-      <div style={{ display: "flex", flexDirection: "column", gap: 28 }}>
-        {grouped.map(({ label, rows, note }) =>
-          rows.length === 0 ? null : (
-            <div key={label}>
-              <div style={{
-                fontFamily: T.mono,
-                fontSize: 12,
-                fontWeight: 600,
-                color: T.inkLight,
-                letterSpacing: "0.08em",
-                textTransform: "uppercase",
-                marginBottom: note ? 0 : 12,
-              }}>
-                {label}
-              </div>
-              {note ? (
-                <div style={{
-                  fontFamily: T.mono,
-                  fontSize: 11,
-                  color: T.inkFaint,
-                  marginBottom: 12,
-                }}>
-                  {note}
-                </div>
-              ) : null}
-              <div style={{ display: "flex", flexDirection: "column" }}>
-                {rows.map((row) => (
-                  <div
-                    key={row.name}
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
-                      gap: 16,
-                      alignItems: "center",
-                      padding: "10px 0",
-                      borderBottom: `1px solid ${T.ruleFaint}`,
-                    }}
-                  >
-                    <span style={{
-                      fontFamily: T.mono,
-                      fontSize: 13,
-                      color: T.ink,
-                      wordBreak: "break-all",
-                      letterSpacing: "0.02em",
-                    }}>
-                      {row.name}
-                    </span>
-                    <span style={{
-                      fontFamily: T.mono,
-                      fontSize: 13,
-                      color: valueIsVarReference(row.value) ? T.inkFaint : T.inkLight,
-                      wordBreak: "break-all",
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 8,
-                      letterSpacing: "0.02em",
-                    }}>
-                      {valueLooksLikeColor(row.value) && !valueIsVarReference(row.value) && (
-                        <span
-                          title={row.value}
-                          style={{
-                            width: 10,
-                            height: 10,
-                            borderRadius: 2,
-                            flexShrink: 0,
-                            background: row.value,
-                            border: `1px solid ${T.rule}`,
-                          }}
-                        />
-                      )}
-                      {row.value}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )
-        )}
-      </div>
-    </div>
-  );
-}
-
-/* ─── DNA: Spacing scale ───────────────────────────────────────── */
-function SpacingScale({ spacing }: { spacing: ReportData["dna"]["spacing"] }) {
-  if (spacing.length === 0) return null;
-  const maxCount = Math.max(...spacing.map((s) => s.count));
-  const finiteVals = spacing
-    .map((s) => parseFloat(s.value))
-    .filter((n) => Number.isFinite(n) && n > 0);
-  const maxVal = finiteVals.length > 0 ? Math.max(...finiteVals) : 1;
-
-  return (
-    <div className="dna-section" style={{ marginBottom: T.sectionGap }}>
-      <SectionHeading label="Spacing Scale" meta={`${spacing.length} values`} />
-
-      <div style={{
-        display: "flex",
-        alignItems: "flex-end",
-        gap: 8,
-        height: 120,
-        borderBottom: `1px solid ${T.rule}`,
-        paddingBottom: 0,
-        marginBottom: 12,
-      }}>
-        {spacing.map((s) => {
-          const num = parseFloat(s.value);
-          const barH = Math.max(4, Math.round((s.count / maxCount) * 100));
-          const barW = Math.max(16, Math.min(Math.round((num / maxVal) * 40), 48));
-          const opacity = 0.3 + (s.count / maxCount) * 0.7;
-          return (
-            <div
-              key={s.value}
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                justifyContent: "flex-end",
-                gap: 4,
-                height: "100%",
-              }}
-            >
-              <span style={{
-                fontFamily: T.mono,
-                fontSize: 11,
-                color: T.inkFaint,
-                writingMode: "vertical-rl",
-                textOrientation: "mixed",
-                transform: "rotate(180deg)",
-                marginBottom: 4,
-              }}>
-                ×{s.count}
-              </span>
-              <div style={{
-                width: barW,
-                height: barH,
-                background: T.accent,
-                opacity,
-                borderRadius: "3px 3px 0 0",
-                flexShrink: 0,
-              }} />
-            </div>
-          );
-        })}
-      </div>
-
-      <div style={{
-        display: "flex",
-        alignItems: "flex-start",
-        gap: 8,
-      }}>
-        {spacing.map((s) => {
-          const num = parseFloat(s.value);
-          const barW = Math.max(16, Math.min(Math.round((num / maxVal) * 40), 48));
-          return (
-            <div
-              key={`${s.value}-label`}
-              style={{
-                width: barW,
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                gap: 2,
-                flexShrink: 0,
-              }}
-            >
-              <span style={{
-                fontFamily: T.mono,
-                fontSize: 11,
-                color: T.inkLight,
-                textAlign: "center",
-                wordBreak: "break-all",
-                lineHeight: 1.2,
-              }}>
-                {s.value}
-              </span>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-/* ─── DNA: Breakpoints ─────────────────────────────────────────── */
-function Breakpoints({ breakpoints }: { breakpoints: string[] }) {
-  if (!breakpoints || breakpoints.length === 0) return null;
-
-  const values = breakpoints
-    .map((b) => parseInt(String(b).replace(/px/gi, "").trim(), 10))
-    .filter((n) => !isNaN(n))
-    .sort((a, b) => a - b);
-
-  if (values.length === 0) return null;
-
-  return (
-    <div className="dna-section" style={{ marginBottom: T.sectionGap }}>
-      <SectionHeading label="Breakpoints" meta={`${breakpoints.length} values`} />
-
-      {(() => {
-        const buckets = BREAKPOINT_GROUPS.map(() => ({ count: 0, uniq: new Set<number>() }));
-        for (const v of values) {
-          const g = assignBreakpointGroup(v);
-          buckets[g].count++;
-          buckets[g].uniq.add(v);
-        }
-
-        return (
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
-              gap: 12,
-            }}
-          >
-            {BREAKPOINT_GROUPS.map((grp, gi) => {
-              const { count, uniq } = buckets[gi]!;
-              const list = Array.from(uniq).sort((a, b) => a - b);
-              const empty = list.length === 0;
-
-              return (
-                <div
-                  key={grp.label}
-                  style={{
-                    border: `1px solid ${T.rule}`,
-                    borderRadius: 8,
-                    padding: "16px 20px",
-                    background: T.bg,
-                    opacity: empty ? 0.4 : 1,
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      marginBottom: 12,
-                      gap: 8,
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", minWidth: 0 }}>
-                      <span
-                        style={{
-                          width: 8,
-                          height: 8,
-                          borderRadius: "50%",
-                          background: grp.dot,
-                          display: "inline-block",
-                          marginRight: 8,
-                          flexShrink: 0,
-                        }}
-                      />
-                      <span
-                        style={{
-                          fontFamily: T.sans,
-                          fontSize: 13,
-                          fontWeight: 600,
-                          color: T.ink,
-                        }}
-                      >
-                        {grp.label}
-                      </span>
-                    </div>
-                    <span
-                      style={{
-                        fontFamily: T.mono,
-                        fontSize: 11,
-                        color: T.inkFaint,
-                        flexShrink: 0,
-                      }}
-                    >
-                      {count} {count === 1 ? "value" : "values"}
-                    </span>
-                  </div>
-
-                  {!empty ? (
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                      {list.map((val) => (
-                        <div
-                          key={`${grp.label}-${val}`}
-                          style={{
-                            background: T.bgOff,
-                            border: `1px solid ${T.rule}`,
-                            borderRadius: 100,
-                            padding: "3px 10px",
-                            fontFamily: T.mono,
-                            fontSize: 12,
-                            color: T.inkLight,
-                          }}
-                        >
-                          {val}px
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div
-                      style={{
-                        fontFamily: T.mono,
-                        fontSize: 12,
-                        color: T.inkFaint,
-                      }}
-                    >
-                      —
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+            )}
+            {scale.length > 0 && <TypeScaleTable scale={scale} />}
           </div>
         );
-      })()}
+      })}
     </div>
   );
 }
 
-/* ─── DNA: Z-Index ─────────────────────────────────────────────── */
-function ZIndex({ zIndex }: { zIndex: string[] }) {
-  if (zIndex.length === 0) return null;
-
-  const sorted = [...zIndex]
-    .map((z) => ({ raw: z, n: Number(z) }))
-    .filter((x) => !isNaN(x.n))
-    .sort((a, b) => a.n - b.n)
-    .map((x) => x.raw);
-
-  const stackColors = ["#1a1a1a", "#3a3a3a", "#6a6a6a", "#a0a0a0"] as const;
-
+function TypeScaleTable({ scale }: { scale: ReportData["dna"]["fonts"][number]["scale"] }) {
+  const { clipped, toggle } = useClip(scale.length, 8);
   return (
-    <div className="dna-section" style={{ marginBottom: T.sectionGap }}>
-      <SectionHeading label="Z-Index Scale" meta={`${sorted.length}`} />
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 28 }}>
-        {sorted.map((z) => (
-          <span
-            key={z}
-            style={{
-              background: T.bgOff,
-              border: `1px solid ${T.rule}`,
-              borderRadius: 100,
-              padding: "4px 16px",
-              fontFamily: T.mono,
-              fontSize: 15,
-              color: T.ink,
-              fontWeight: 600,
-            }}
-          >
-            {z}
-          </span>
-        ))}
-      </div>
-      <div
-        style={{
-          position: "relative",
-          width: 160,
-          height: 100,
-          marginTop: 16,
-          marginBottom: 8,
-        }}
-      >
-        {[0, 1, 2, 3].map((i) => (
-          <div
-            key={i}
-            style={{
-              position: "absolute",
-              left: i * 12,
-              top: i * 8,
-              width: 60,
-              height: 60,
-              borderRadius: 8,
-              background: stackColors[i],
-              border: "1px solid rgba(255,255,255,0.1)",
-            }}
-          />
-        ))}
-      </div>
-    </div>
+    <>
+      <table className="table">
+        <thead>
+          <tr><th>Size</th><th>Line height</th><th>Letter spacing</th></tr>
+        </thead>
+        <tbody>
+          {scale.map((row, i) => (
+            <tr key={`${row.size}-${i}`} className={clipped(i)}>
+              <td className="mono">{row.size}</td>
+              <td className={`mono${row.lineHeight ? "" : " muted"}`}>{row.lineHeight ?? "—"}</td>
+              <td className={`mono${row.letterSpacing ? "" : " muted"}`}>{row.letterSpacing ?? "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {toggle}
+    </>
   );
 }
 
-/* ─── DNA: Layout (grid / flex / containers) ───────────────────── */
-function LayoutSection({ layout }: { layout: LayoutData | undefined }) {
-  if (!layout) return null;
-  const { containers, tokens, usesGrid, usesFlex } = layout;
-  const hasContainers = containers.length > 0;
-  const hasTokens = tokens.length > 0;
-  if (!hasContainers && !hasTokens) return null;
+/* ─── Spacing ──────────────────────────────────────────────────── */
 
-  const patternRows = tokens.filter((t) => t.count > 1);
+const SPACE_MAX = 96;
 
-  const pillBase = {
-    borderRadius: 100,
-    padding: "4px 14px" as const,
-    fontSize: 14,
-    fontFamily: T.sans,
-    fontWeight: 500 as const,
-  };
-
-  return (
-    <div className="dna-section" style={{ marginBottom: T.sectionGap }}>
-      <SectionHeading
-        label="Layout"
-        meta={
-          [hasContainers ? `${containers.length} widths` : null, patternRows.length > 0 ? `${patternRows.length} patterns` : null]
-            .filter(Boolean)
-            .join(" · ") || undefined
-        }
-      />
-
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginBottom: 28 }}>
-        <span
-          style={{
-            ...pillBase,
-            background: usesGrid ? T.accent : T.bgOff,
-            color: usesGrid ? "#fff" : T.inkFaint,
-            border: usesGrid ? "none" : `1px solid ${T.rule}`,
-          }}
-        >
-          CSS Grid
-        </span>
-        <span
-          style={{
-            ...pillBase,
-            background: usesFlex ? T.accent : T.bgOff,
-            color: usesFlex ? "#fff" : T.inkFaint,
-            border: usesFlex ? "none" : `1px solid ${T.rule}`,
-          }}
-        >
-          Flexbox
-        </span>
-      </div>
-
-      {hasContainers && (
-        <div style={{ marginBottom: patternRows.length > 0 ? 28 : 0 }}>
-          <div style={{
-            fontFamily: T.mono,
-            fontSize: 12,
-            fontWeight: 600,
-            color: T.inkLight,
-            letterSpacing: "0.08em",
-            textTransform: "uppercase",
-            marginBottom: 12,
-          }}>
-            Max-width Containers
-          </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-            {containers.map((c) => (
-              <div
-                key={c.value}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                  background: T.bgOff,
-                  border: `1px solid ${T.rule}`,
-                  borderRadius: 100,
-                  padding: "4px 10px 4px 10px",
-                }}
-              >
-                <span style={{ fontFamily: T.mono, fontSize: 13, color: T.inkLight, letterSpacing: "0.04em" }}>
-                  {c.value}
-                </span>
-                <span style={{ fontFamily: T.mono, fontSize: 12, color: T.inkFaint }}>×{c.count}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {patternRows.length > 0 && (
-        <div>
-          <div style={{
-            fontFamily: T.mono,
-            fontSize: 12,
-            fontWeight: 600,
-            color: T.inkLight,
-            letterSpacing: "0.08em",
-            textTransform: "uppercase",
-            marginBottom: 12,
-          }}>
-            Layout Patterns
-          </div>
-          <div style={{
-            border: `1px solid ${T.rule}`,
-            borderRadius: 8,
-            overflow: "hidden",
-          }}>
-            {patternRows.map((row, i) => (
-              <div
-                key={`${row.type}-${row.selector}-${row.gap}-${i}`}
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "72px minmax(0, 1.2fr) 88px minmax(0, 1fr) 52px",
-                  gap: 12,
-                  alignItems: "center",
-                  padding: "10px 14px",
-                  background: i % 2 === 0 ? T.bg : "#FAFAFA",
-                  borderBottom: i < patternRows.length - 1 ? `1px solid ${T.ruleFaint}` : "none",
-                  fontSize: 14,
-                }}
-              >
-                <span
-                  style={{
-                    fontFamily: T.mono,
-                    fontSize: 11,
-                    fontWeight: 600,
-                    letterSpacing: "0.08em",
-                    textTransform: "uppercase",
-                    background: row.type === "grid" ? "#E8F0FF" : "#F0F0F0",
-                    borderRadius: 4,
-                    padding: "2px 6px",
-                    justifySelf: "start",
-                    color: T.ink,
-                  }}
-                >
-                  {row.type === "grid" ? "GRID" : row.type === "flex" ? "FLEX" : "BLOCK"}
-                </span>
-                <span style={{
-                  fontFamily: T.sans,
-                  color: T.ink,
-                  wordBreak: "break-all",
-                  lineHeight: 1.35,
-                }}>
-                  {row.selector}
-                </span>
-                <span style={{ fontFamily: T.mono, fontSize: 13, color: T.inkLight }}>
-                  {row.type === "grid" && row.columns != null ? `${row.columns} col` : "—"}
-                </span>
-                <span style={{ fontFamily: T.mono, fontSize: 13, color: T.inkLight, wordBreak: "break-all" }}>
-                  {row.gap?.trim() || "—"}
-                </span>
-                <span style={{ fontFamily: T.mono, fontSize: 13, color: T.inkFaint, justifySelf: "end" }}>
-                  ×{row.count}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
+/** Each value drawn as a square at actual size; shade = how often it's used. */
+function Spacing({ spacing }: { spacing: ReportData["dna"]["spacing"] }) {
+  const copy = useCopy();
+  const rows = useMemo(
+    () => [...spacing].sort((a, b) => (parseFloat(a.value) || 0) - (parseFloat(b.value) || 0)),
+    [spacing],
   );
-}
-
-/* ─── DNA: Border radii ────────────────────────────────────────── */
-function Radii({ radii }: { radii: ReportData["dna"]["radii"] }) {
-  if (radii.length === 0) return null;
+  const maxCount = Math.max(1, ...rows.map((s) => s.count));
+  const pxOf = (v: string) => (/px$/i.test(v.trim()) ? parseFloat(v) : NaN);
+  const maxPx = Math.max(1, ...rows.map((s) => pxOf(s.value)).filter((n) => Number.isFinite(n) && n <= SPACE_MAX));
+  // Small scales are magnified (up to 4×) so they stay readable; the note says so.
+  const zoom = Math.max(1, Math.min(4, Math.floor(SPACE_MAX / maxPx)));
+  const stage = Math.min(SPACE_MAX, maxPx * zoom);
   return (
-    <div style={{ marginBottom: T.sectionGap }}>
-      <SectionHeading label="Border Radii" meta={`${radii.length} values`} />
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 20 }}>
-        {radii.map((r) => (
-          <div key={r.value} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
-            <div style={{ width: 56, height: 56, background: T.ink, borderRadius: r.value }} />
-            <span style={{ fontFamily: T.mono, fontSize: 13, color: T.inkLight, letterSpacing: "0.04em" }}>
-              {r.value}
-            </span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-/* ─── DNA: Shadows ─────────────────────────────────────────────── */
-function Shadows({ shadows }: { shadows: ReportData["dna"]["shadows"] }) {
-  if (shadows.length === 0) return null;
-  return (
-    <div style={{ marginBottom: T.sectionGap }}>
-      <SectionHeading label="Shadows" meta={`${shadows.length} values`} />
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 24 }}>
-        {shadows.map((sh, i) => (
-          <div key={i} style={{
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            gap: 12,
-          }}>
-            <div style={{
-              width: 72,
-              height: 72,
-              background: T.bg,
-              borderRadius: 10,
-              boxShadow: sh.value,
-              border: `1px solid ${T.ruleFaint}`,
-            }} />
-            <div style={{
-              fontFamily: T.mono,
-              fontSize: 11,
-              color: T.inkFaint,
-              maxWidth: 100,
-              wordBreak: "break-all",
-              textAlign: "center",
-              lineHeight: 1.5,
-            }}>
-              {sh.value.length > 48 ? sh.value.slice(0, 48) + "…" : sh.value}
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-/* ─── Icon inventory (inline SVGs by size bucket) ──────────────── */
-function IconInventory({ group }: { group: ComponentGroup }) {
-  const total = group.clusters.flat().length;
-  return (
-    <div className="icon-inventory dna-section" style={{ marginBottom: T.sectionGap }}>
-      <SectionHeading label="Icon Inventory" meta={`${total}`} />
-      <div style={{ display: "flex", flexDirection: "column", gap: 28 }}>
-        {group.clusters.map((cluster, ci) => {
-          const label = cluster[0]?.styles.iconSizeBucket ?? `${ci}px`;
+    <>
+      <p className="scale-note">
+        {zoom > 1 ? `Drawn at ${zoom}× actual size` : "Drawn at actual size"}. Darker squares are used more often.
+      </p>
+      <div className="space-scale" style={{ ["--stage" as string]: `${stage}px` }}>
+        {rows.map((s) => {
+          const px = pxOf(s.value);
+          const measurable = Number.isFinite(px) && px > 0;
+          const size = measurable ? Math.min(px * zoom, SPACE_MAX) : 16;
+          const weight = 0.18 + 0.62 * Math.sqrt(s.count / maxCount);
           return (
-            <div key={`${label}-${ci}`}>
-              <div style={{
-                fontFamily: T.mono,
-                fontSize: 13,
-                color: T.inkLight,
-                letterSpacing: "0.04em",
-                marginBottom: 10,
-              }}>
-                {label}
-              </div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                {cluster.map((item, ii) => (
-                  <div
-                    key={ii}
-                    style={{
-                      width: 40,
-                      height: 40,
-                      background: "#F5F5F5",
-                      borderRadius: 6,
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      overflow: "hidden",
-                    }}
-                  >
-                    <img
-                      src={`data:image/png;base64,${item.screenshot}`}
-                      alt=""
-                      style={{ maxWidth: 36, maxHeight: 36, objectFit: "contain", display: "block" }}
-                    />
-                  </div>
-                ))}
-              </div>
-            </div>
+            <button
+              key={s.value}
+              type="button"
+              className="space"
+              onClick={() => copy(s.value)}
+              title={`${s.value} · used ${s.count}×${px > SPACE_MAX ? " · shown at 96px" : ""}`}
+            >
+              <span className="space__stage">
+                <span
+                  className="space__box"
+                  data-over={px > SPACE_MAX ? "" : undefined}
+                  data-unmeasured={measurable ? undefined : ""}
+                  style={{ width: size, height: size, ["--w" as string]: weight }}
+                />
+              </span>
+              <span className="space__value">{s.value}</span>
+              <span className="space__uses">{s.count}×</span>
+            </button>
           );
         })}
       </div>
-    </div>
+    </>
   );
 }
 
-/* ─── Component thumbnail ──────────────────────────────────────── */
-function ComponentThumb({ item }: { item: ComponentItem }) {
+/* ─── Radii ────────────────────────────────────────────────────── */
+
+function Radii({ radii }: { radii: ReportData["dna"]["radii"] }) {
+  const copy = useCopy();
   return (
-    <div className="component-thumb" style={{
-      border: `1px solid ${T.rule}`,
-      borderRadius: 8,
-      overflow: "hidden",
-      background: T.bg,
-      display: "inline-flex",
-      flexDirection: "column",
-      minWidth: 0,
-    }}>
-      <div style={{
-        padding: "16px 20px",
-        background: T.bgOff,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        minHeight: 64,
-        borderBottom: `1px solid ${T.rule}`,
-      }}>
-        <img
-          src={`data:image/png;base64,${item.screenshot}`}
-          alt={item.text || item.tag}
-          style={{ maxWidth: "100%", maxHeight: 180, objectFit: "contain", display: "block" }}
-        />
-      </div>
-      <div style={{ padding: "8px 12px", background: T.bg }}>
-        <div style={{ fontFamily: T.mono, fontSize: 13, color: T.inkFaint, letterSpacing: "0.04em" }}>
-          {"<" + item.tag + ">"}
-        </div>
-        {item.text && (
-          <div style={{
-            fontFamily: T.sans,
-            fontSize: 14,
-            color: T.inkLight,
-            marginTop: 2,
-            whiteSpace: "nowrap",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            maxWidth: 180,
-          }}>
-            {item.text}
-          </div>
-        )}
-      </div>
+    <div className="tiles">
+      {radii.map((r) => (
+        <button key={r.value} type="button" className="tile" onClick={() => copy(r.value)} title={`Copy ${r.value}`}>
+          <span className="tile__stage">
+            <span className="radius-shape" style={{ borderRadius: r.value }} />
+          </span>
+          <span className="tile__cap">
+            <span className="tile__value">{r.value}</span>
+            <span className="tile__count">{r.count}×</span>
+          </span>
+        </button>
+      ))}
     </div>
   );
 }
 
-/* ─── Component group ──────────────────────────────────────────── */
-function ComponentSection({ group }: { group: ComponentGroup }) {
-  // One representative per cluster — the first item
-  const representatives = group.clusters.map((cluster) => cluster[0]).filter(Boolean);
-  const totalFound = group.clusters.flat().length;
+/* ─── Shadows ──────────────────────────────────────────────────── */
+
+function Shadows({ shadows }: { shadows: ReportData["dna"]["shadows"] }) {
+  const copy = useCopy();
   return (
-    <div className="component-group" style={{ marginBottom: 56 }}>
-      <SectionHeading
-        label={group.type}
-        meta={`${totalFound} found · ${group.clusters.length} ${group.clusters.length === 1 ? "variant" : "variants"}`}
-      />
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-        {representatives.map((item, ii) => (
-          <ComponentThumb key={ii} item={item} />
-        ))}
-      </div>
+    <div className="tiles tiles--wide">
+      {shadows.map((sh, i) => (
+        <button key={i} type="button" className="tile" onClick={() => copy(sh.value, "box-shadow")} title={sh.value}>
+          <span className="tile__stage tile__stage--shadow">
+            <span className="shadow-card" style={{ boxShadow: sh.value }} />
+          </span>
+          <span className="tile__cap">
+            <span className="tile__value tile__value--wrap">
+              {sh.value.length > 64 ? `${sh.value.slice(0, 64)}…` : sh.value}
+            </span>
+            <span className="tile__count">{sh.count}×</span>
+          </span>
+        </button>
+      ))}
     </div>
   );
 }
 
-/* ─── Main Report ──────────────────────────────────────────────── */
-export default function Report({
-  data,
-  onReset,
-}: {
-  data: ReportData;
-  onReset: () => void;
-}) {
-  const cssVars = data.dna.cssVars ?? [];
-  const iconsGroup = data.components.find((g) => g.type === "Icons");
-  const componentSections = data.components.filter((g) => g.type !== "Icons");
-  const totalComponents = countComponents(data.components);
-  const reportUrl = typeof window !== "undefined"
-    ? `${window.location.origin}/report/${data.id}`
-    : "";
+/* ─── Gradients ────────────────────────────────────────────────── */
 
-  const [activeSection, setActiveSection] = useState<string>("cover");
-  const activeSections = new Set([
-    "cover", "tokens", "colors",
-    ...(data.dna.gradients?.length > 0 ? ["gradients"] : []),
-    "typography",
-    ...(data.dna.cssVars?.length > 0 ? ["css-vars"] : []),
-    "spacing",
-    "layout",
-    ...(data.dna.zIndex?.length > 0 ? ["zindex"] : []),
-    ...(data.dna.breakpoints?.length > 0 ? ["breakpoints"] : []),
-    "radii",
-    "shadows",
-    "components",
-  ]);
-  const visibleSections = SECTIONS.filter((s) => activeSections.has(s.id));
-
-  function copyLink() {
-    navigator.clipboard.writeText(reportUrl);
+/** Parse a hex or rgb()/rgba() stop into [r, g, b, a]; null when unknown. */
+function parseStop(c: string): [number, number, number, number] | null {
+  const v = c.trim().toLowerCase();
+  if (v === "transparent") return [0, 0, 0, 0];
+  const hex = v.match(/^#([0-9a-f]{3,8})$/);
+  if (hex) {
+    let h = hex[1];
+    if (h.length <= 4) h = h.split("").map((x) => x + x).join("");
+    const n = (i: number) => parseInt(h.slice(i, i + 2), 16);
+    return [n(0), n(2), n(4), h.length === 8 ? n(6) / 255 : 1];
   }
-
-  function scrollToSection(id: string) {
-    document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
+  const rgb = v.match(/^rgba?\(([^)]+)\)$/);
+  if (rgb) {
+    const parts = rgb[1].split(/[\s,\/]+/).filter(Boolean).map((x) => (x.endsWith("%") ? parseFloat(x) / 100 : parseFloat(x)));
+    if (parts.length < 3 || parts.slice(0, 3).some((x) => !Number.isFinite(x))) return null;
+    return [parts[0], parts[1], parts[2], Number.isFinite(parts[3]) ? parts[3] : 1];
   }
+  return null;
+}
 
-  useEffect(() => {
-    const handleScroll = () => {
-      const scrollY = window.scrollY + 140;
+/** Light gradients (often white fading out) vanish on a light page, so they get a dark stage. */
+function isLightGradient(colors: string[]): boolean {
+  let lum = 0;
+  let weight = 0;
+  for (const c of colors) {
+    const s = parseStop(c);
+    if (!s || s[3] <= 0) continue;
+    const [r, g, b, a] = s;
+    lum += ((0.2126 * r + 0.7152 * g + 0.0722 * b) / 255) * a;
+    weight += a;
+  }
+  return weight > 0 && lum / weight > 0.62;
+}
 
-      let currentSection: (typeof SECTIONS)[number]["id"] = visibleSections[0]!.id;
+function Gradients({ gradients }: { gradients: GradientToken[] }) {
+  const copy = useCopy();
+  return (
+    <div className="tiles tiles--xl">
+      {gradients.map((g, i) => (
+        <button
+          key={`${g.value.slice(0, 80)}-${i}`}
+          type="button"
+          className="tile"
+          onClick={() => copy(g.value, "gradient")}
+          title="Copy gradient"
+        >
+          <span className="tile__stage tile__stage--gradient" data-tone={isLightGradient(g.colors ?? []) ? "dark" : undefined}>
+            <span className="gradient-strip" style={{ backgroundImage: g.value }} />
+          </span>
+          <span className="tile__cap">
+            <span className="tile__value" style={{ textTransform: "capitalize" }}>{g.type}</span>
+            <span className="tile__count">{g.count}×</span>
+          </span>
+          {(g.colors ?? []).length > 0 && (
+            <span className="gradient-stops">
+              {g.colors.map((c, j) => (
+                <span className="chip" key={`${c}-${j}`}>
+                  <span className="chip__dot" style={{ background: c }} />
+                  {c.length > 18 ? `${c.slice(0, 18)}…` : c}
+                </span>
+              ))}
+            </span>
+          )}
+        </button>
+      ))}
+    </div>
+  );
+}
 
-      for (const { id } of visibleSections) {
-        const el = document.getElementById(id);
-        if (!el) continue;
-        const elTop = el.offsetTop;
-        if (scrollY >= elTop) {
-          currentSection = id;
-        }
-      }
-      setActiveSection(currentSection);
-    };
+/* ─── Layout ───────────────────────────────────────────────────── */
 
-    window.addEventListener("scroll", handleScroll, { passive: true });
-    handleScroll();
-    return () => window.removeEventListener("scroll", handleScroll);
-  }, []);
-
+function Layout({ layout }: { layout: LayoutData }) {
+  const patterns = layout.tokens.filter((t) => t.count > 1);
   return (
     <>
-      <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Inter+Tight:wght@500;600;700;800&family=Syne:wght@700;800&display=swap');
-        @import url('https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600&display=swap');
-        @import url('https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&display=swap');
+      <div className="flags">
+        <span className="flag" data-on={layout.usesGrid ? "" : undefined}>
+          CSS Grid {layout.usesGrid ? "used" : "not used"}
+        </span>
+        <span className="flag" data-on={layout.usesFlex ? "" : undefined}>
+          Flexbox {layout.usesFlex ? "used" : "not used"}
+        </span>
+      </div>
 
-        * { box-sizing: border-box; }
-
-        .report-page {
-          background: #fff;
-          color: #0D0D0D;
-          -webkit-font-smoothing: antialiased;
-          font-size: 16px;
-          line-height: 1.6;
-        }
-
-        .sidebar {
-          position: fixed;
-          left: 0;
-          top: 0;
-          height: 100vh;
-          width: 200px;
-          z-index: 50;
-        }
-
-        .sidebar-item {
-          outline: none !important;
-          background: transparent;
-          border: none;
-          cursor: pointer;
-        }
-        .sidebar-item:focus {
-          outline: none !important;
-          box-shadow: none !important;
-        }
-        .sidebar-item:hover {
-          background: #F3F3F3;
-        }
-
-        @media (max-width: 1200px) {
-          .sidebar { display: none !important; }
-        }
-
-        @media (min-width: 1200px) {
-          .report-body-offset { margin-left: 220px; }
-          .no-sidebar-header { display: none !important; }
-        }
-
-        @media print {
-          html, body {
-            background: white !important;
-            height: auto !important;
-            overflow: visible !important;
-          }
-
-          body,
-          .report-page,
-          .report-body,
-          .report-body-offset {
-            background: white !important;
-          }
-
-          .report-page {
-            min-height: 0 !important;
-          }
-
-          .no-print { display: none !important; }
-          .report-body { padding: 40px !important; }
-
-          /* Force background colors to print */
-          * {
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-            color-adjust: exact !important;
-          }
-
-          /* Chrome uses break-inside, not page-break-inside */
-          .dna-section,
-          .icon-inventory,
-          .component-group,
-          .component-thumb,
-          .stats-row,
-          .section-heading {
-            break-inside: avoid !important;
-            page-break-inside: avoid !important;
-          }
-
-          /* Never break right after a heading */
-          .section-heading {
-            break-after: avoid !important;
-            page-break-after: avoid !important;
-          }
-
-          /* Force each major section to start fresh if needed */
-          h1, h2 {
-            break-after: avoid !important;
-            page-break-after: avoid !important;
-          }
-
-          /* Prevent orphaned single items */
-          img {
-            break-inside: avoid !important;
-            page-break-inside: avoid !important;
-          }
-        }
-
-        @media (max-width: 640px) {
-          .stats-row { flex-wrap: wrap !important; gap: 20px !important; }
-          .stats-row > div { border-right: none !important; padding-right: 0 !important; }
-          .color-grid { grid-template-columns: repeat(3, 1fr) !important; }
-          .typo-grid { grid-template-columns: 1fr !important; }
-        }
-      `}</style>
-
-      <div className="report-page" style={{ minHeight: "100vh", display: "flex", flexDirection: "row" }}>
-
-        {/* ── Sidebar (desktop) ── */}
-        <aside
-          className="no-print sidebar"
-          style={{
-            padding: "80px 0 40px 32px",
-            background: "transparent",
-            display: "flex",
-            flexDirection: "column",
-          }}
-        >
-          <button
-            type="button"
-            onClick={onReset}
-            style={{
-              background: "none",
-              border: "none",
-              cursor: "pointer",
-              fontFamily: T.sans,
-              fontSize: 14,
-              fontWeight: 500,
-              color: T.inkFaint,
-              padding: "6px 8px",
-              textAlign: "left",
-              borderRadius: 6,
-              transition: "color 0.15s, background 0.12s",
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.color = T.ink;
-              e.currentTarget.style.background = T.ruleFaint;
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.color = T.inkFaint;
-              e.currentTarget.style.background = "transparent";
-            }}
-          >
-            ← New scan
-          </button>
-
-          <div
-            style={{
-              fontFamily: "'Syne', sans-serif",
-              fontWeight: 800,
-              fontSize: 15,
-              letterSpacing: "-0.02em",
-              color: T.ink,
-              marginTop: 16,
-              marginBottom: 24,
-            }}
-          >
-            Component<span style={{ color: T.accent }}>Census</span>
-          </div>
-
-          <nav style={{ display: "flex", flexDirection: "column", gap: 2, flex: 1, minHeight: 0, overflowY: "auto" }}>
-            {SECTIONS.filter((s) => activeSections.has(s.id)).map(({ id, label }) => {
-              const active = activeSection === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  className="sidebar-item"
-                  tabIndex={-1}
-                  onClick={() => scrollToSection(id)}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 10,
-                    padding: "4px 8px",
-                    borderRadius: 6,
-                    textAlign: "left",
-                    width: "100%",
-                  }}
-                >
-                  <span
-                    style={{
-                      width: active ? 8 : 6,
-                      height: active ? 8 : 6,
-                      borderRadius: "50%",
-                      background: active ? T.accent : T.rule,
-                      flexShrink: 0,
-                      transition: "width 0.12s, height 0.12s, background 0.12s",
-                    }}
-                  />
-                  <span
-                    style={{
-                      fontFamily: T.sans,
-                      fontSize: 13,
-                      color: active ? T.ink : T.inkLight,
-                      fontWeight: active ? 700 : 400,
-                    }}
-                  >
-                    {label}
-                  </span>
-                </button>
-              );
-            })}
-          </nav>
-
-          <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: 24 }}>
-            <button
-              type="button"
-              onClick={() => window.open(`/api/pdf/${data.id}`, "_blank")}
-              style={{
-                background: T.ink,
-                border: "none",
-                borderRadius: 6,
-                padding: "6px 12px",
-                fontFamily: T.sans,
-                fontSize: 13,
-                fontWeight: 600,
-                color: "#fff",
-                cursor: "pointer",
-                transition: "opacity 0.15s",
-                textAlign: "center",
-              }}
-              onMouseEnter={(e) => (e.currentTarget.style.opacity = "0.85")}
-              onMouseLeave={(e) => (e.currentTarget.style.opacity = "1")}
-            >
-              Download PDF
-            </button>
-            <button
-              type="button"
-              onClick={copyLink}
-              style={{
-                background: "none",
-                border: `1px solid ${T.rule}`,
-                borderRadius: 6,
-                padding: "6px 12px",
-                fontFamily: T.sans,
-                fontSize: 13,
-                color: T.inkLight,
-                cursor: "pointer",
-                transition: "all 0.15s",
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.borderColor = T.ink;
-                e.currentTarget.style.color = T.ink;
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.borderColor = T.rule;
-                e.currentTarget.style.color = T.inkLight;
-              }}
-            >
-              Copy link
-            </button>
-          </div>
-        </aside>
-
-        <div className="report-body-offset" style={{ flex: 1, minWidth: 0 }}>
-
-        {/* ── Top bar (mobile / tablet) ── */}
-        <header className="no-print no-sidebar-header" style={{
-          position: "sticky",
-          top: 0,
-          zIndex: 100,
-          background: "rgba(255,255,255,0.95)",
-          backdropFilter: "blur(8px)",
-          borderBottom: `1px solid ${T.rule}`,
-          padding: "12px 40px",
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-        }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 20 }}>
-            <button
-              onClick={onReset}
-              style={{
-                background: "none",
-                border: "none",
-                cursor: "pointer",
-                fontFamily: T.sans,
-                fontSize: 14,
-                fontWeight: 500,
-                color: T.inkFaint,
-                padding: 0,
-                transition: "color 0.15s",
-              }}
-              onMouseEnter={(e) => (e.currentTarget.style.color = T.ink)}
-              onMouseLeave={(e) => (e.currentTarget.style.color = T.inkFaint)}
-            >
-              ← New scan
-            </button>
-            <span style={{
-              fontFamily: "'Syne', sans-serif",
-              fontWeight: 800,
-              fontSize: 18,
-              letterSpacing: "-0.02em",
-              color: T.ink,
-            }}>
-              Component<span style={{ color: T.accent }}>Census</span>
-            </span>
-          </div>
-
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <button
-              onClick={copyLink}
-              style={{
-                background: "none",
-                border: `1px solid ${T.rule}`,
-                borderRadius: 6,
-                padding: "7px 14px",
-                fontFamily: T.sans,
-                fontSize: 13,
-                color: T.inkLight,
-                cursor: "pointer",
-                transition: "all 0.15s",
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.borderColor = T.ink;
-                e.currentTarget.style.color = T.ink;
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.borderColor = T.rule;
-                e.currentTarget.style.color = T.inkLight;
-              }}
-            >
-              Copy link
-            </button>
-            <button
-              onClick={() => window.open(`/api/pdf/${data.id}`, '_blank')}
-              style={{
-                background: T.ink,
-                border: "none",
-                borderRadius: 6,
-                padding: "7px 14px",
-                fontFamily: T.sans,
-                fontSize: 13,
-                fontWeight: 600,
-                color: "#fff",
-                cursor: "pointer",
-                transition: "opacity 0.15s",
-              }}
-              onMouseEnter={(e) => (e.currentTarget.style.opacity = "0.8")}
-              onMouseLeave={(e) => (e.currentTarget.style.opacity = "1")}
-            >
-              Download PDF
-            </button>
-          </div>
-        </header>
-
-        {/* ── Report body ── */}
-        <div className="report-body" style={{
-          maxWidth: 960,
-          margin: "0 auto",
-          padding: "64px 40px 120px",
-        }}>
-
-          {/* ── Cover block ── */}
-          <div id="cover" style={{ marginBottom: 72 }}>
-            {/* Eyebrow */}
-            <div style={{
-              fontFamily: T.mono,
-              fontSize: 12,
-              color: T.inkFaint,
-              letterSpacing: "0.1em",
-              textTransform: "uppercase",
-              marginBottom: 20,
-            }}>
-              Component Census · {formatDate(data.scannedAt)}
-            </div>
-
-            {/* Title */}
-            <h1 style={{
-              fontFamily: T.display,
-              fontWeight: 800,
-              fontSize: "clamp(36px, 5vw, 72px)",
-              lineHeight: 0.92,
-              letterSpacing: "-0.04em",
-              color: T.ink,
-              margin: "0 0 16px",
-            }}>
-              {data.pageTitle || new URL(data.url).hostname}
-            </h1>
-
-            <a
-              href={data.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              style={{
-                fontFamily: T.mono,
-                fontSize: 13,
-                color: T.inkFaint,
-                textDecoration: "none",
-                letterSpacing: "0.04em",
-                display: "inline-block",
-                marginBottom:
-                  (data.dna.meta?.description?.trim() || data.dna.meta?.themeColor?.trim())
-                    ? 20
-                    : 40,
-              }}
-            >
-              {data.url}
-            </a>
-
-            {(() => {
-              const desc = data.dna.meta?.description?.trim();
-              const theme = data.dna.meta?.themeColor?.trim();
-              if (!desc && !theme) return null;
-              return (
-                <div style={{ marginBottom: 28 }}>
-                  {desc && (
-                    <p style={{
-                      fontFamily: T.sans,
-                      fontSize: 15,
-                      color: T.inkLight,
-                      maxWidth: 600,
-                      lineHeight: 1.6,
-                      margin: theme ? "0 0 16px 0" : "0",
-                    }}>
-                      {desc}
-                    </p>
-                  )}
-                  {theme && (
-                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                      <div style={{
-                        width: 12,
-                        height: 12,
-                        borderRadius: "50%",
-                        background: theme,
-                        border: `1px solid ${T.rule}`,
-                        flexShrink: 0,
-                      }} />
-                      <span style={{ fontFamily: T.mono, fontSize: 13, color: T.inkLight }}>
-                        Theme color
-                      </span>
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
-
-            {/* Stats row */}
-            <div className="stats-row" style={{
-              display: "flex",
-              gap: 0,
-              paddingTop: 32,
-              borderTop: `1.5px solid ${T.ink}`,
-            }}>
-              {[
-                { n: data.dna.colors.length,   label: "Colors" },
-                { n: data.dna.fonts.length,     label: "Font families" },
-                { n: data.dna.spacing.length,   label: "Spacing values" },
-                { n: data.dna.radii.length,     label: "Border radii" },
-                { n: totalComponents,            label: "Components" },
-              ].map(({ n, label }, i) => (
-                <div key={label} style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 6,
-                  paddingLeft: i === 0 ? 0 : 32,
-                  paddingRight: 32,
-                  borderRight: `1px solid ${T.rule}`,
-                }}>
-                  <span style={{
-                    fontFamily: T.display,
-                    fontWeight: 700,
-                    fontSize: 36,
-                    letterSpacing: "-0.04em",
-                    color: T.ink,
-                    lineHeight: 1,
-                  }}>
-                    {n}
-                  </span>
-                  <span style={{ fontFamily: T.sans, fontSize: 13, color: T.inkFaint }}>
-                    {label}
-                  </span>
-                </div>
+      <div className="stack">
+        {layout.containers.length > 0 && (
+          <div>
+            <div className="subhead"><span>Max-width containers</span><span>{layout.containers.length}</span></div>
+            <div className="chips">
+              {layout.containers.map((c) => (
+                <span className="chip" key={c.value}>{c.value} <i>{c.count}×</i></span>
               ))}
             </div>
           </div>
+        )}
 
-          {/* ── Section divider ── */}
-          <div id="tokens" style={{
-            fontFamily: T.display,
-            fontWeight: 700,
-            fontSize: 12,
-            letterSpacing: "0.16em",
-            textTransform: "uppercase",
-            color: T.inkFaint,
-            marginBottom: 40,
-            display: "flex",
-            alignItems: "center",
-            gap: 16,
-          }}>
-            <span style={{ color: T.accent }}>01</span>
-            <span>Tokens</span>
-            <div style={{ flex: 1, height: 1, background: T.rule }} />
+        {patterns.length > 0 && (
+          <div>
+            <div className="subhead"><span>Repeated layout patterns</span><span>{patterns.length}</span></div>
+            <LayoutPatterns patterns={patterns} />
           </div>
-
-          <div id="colors">
-            <ColorPalette colors={data.dna.colors} />
-          </div>
-          <div id="gradients">
-            <Gradients gradients={data.dna.gradients ?? []} />
-          </div>
-          <div id="typography">
-            <Typography fonts={data.dna.fonts} />
-          </div>
-          <div id="css-vars">
-            <CssVariables cssVars={cssVars} />
-          </div>
-          <div id="spacing">
-            <SpacingScale spacing={data.dna.spacing} />
-          </div>
-          <div id="layout">
-            <LayoutSection layout={data.dna.layout} />
-          </div>
-          <div id="zindex">
-            <ZIndex zIndex={data.dna.zIndex ?? []} />
-          </div>
-          <div id="breakpoints">
-            <Breakpoints breakpoints={data.dna.breakpoints ?? []} />
-          </div>
-          <div id="radii">
-            <Radii radii={data.dna.radii} />
-          </div>
-          <div id="shadows">
-            <Shadows shadows={data.dna.shadows} />
-          </div>
-
-          {iconsGroup && <IconInventory group={iconsGroup} />}
-
-          {/* ── Components section ── */}
-          <div id="components">
-            {componentSections.length > 0 && (
-              <>
-                <div style={{
-                  fontFamily: T.display,
-                  fontWeight: 700,
-                  fontSize: 12,
-                  letterSpacing: "0.16em",
-                  textTransform: "uppercase",
-                  color: T.inkFaint,
-                  marginBottom: 40,
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 16,
-                }}>
-                  <span style={{ color: T.accent }}>02</span>
-                  <span>Components</span>
-                  <div style={{ flex: 1, height: 1, background: T.rule }} />
-                </div>
-
-                {componentSections.map((group, i) => (
-                  <ComponentSection key={i} group={group} />
-                ))}
-              </>
-            )}
-          </div>
-
-          {/* ── Footer ── */}
-          <div style={{
-            marginTop: 80,
-            paddingTop: 24,
-            borderTop: `1px solid ${T.rule}`,
-            display: "flex",
-            justifyContent: "space-between",
-            fontFamily: T.mono,
-            fontSize: 12,
-            color: T.inkFaint,
-            letterSpacing: "0.06em",
-          }}>
-            <span>ComponentCensus · Open source</span>
-            <span>{data.url}</span>
-          </div>
-        </div>
-
-        </div>
+        )}
       </div>
     </>
+  );
+}
+
+function LayoutPatterns({ patterns }: { patterns: LayoutData["tokens"] }) {
+  const { clipped, toggle } = useClip(patterns.length, 10);
+  return (
+    <>
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Type</th>
+            <th>Selector</th>
+            <th className="hide-sm">Columns</th>
+            <th>Gap</th>
+            <th className="r">Uses</th>
+          </tr>
+        </thead>
+        <tbody>
+          {patterns.map((row, i) => (
+            <tr key={`${row.type}-${row.selector}-${row.gap}-${i}`} className={clipped(i)}>
+              <td><span className="type-tag">{row.type}</span></td>
+              <td className="mono">{row.selector}</td>
+              <td className={`mono hide-sm${row.columns == null ? " muted" : ""}`}>
+                {row.type === "grid" && row.columns != null ? row.columns : "—"}
+              </td>
+              <td className={`mono${row.gap?.trim() ? "" : " muted"}`}>{row.gap?.trim() || "—"}</td>
+              <td className="r">{row.count}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {toggle}
+    </>
+  );
+}
+
+/* ─── Breakpoints ──────────────────────────────────────────────── */
+
+function Breakpoints({ values }: { values: number[] }) {
+  const end = Math.max(1920, (values[values.length - 1] ?? 0) + 120);
+  const pct = (n: number) => `${(Math.min(n, end) / end) * 100}%`;
+  return (
+    <>
+      <div className="ruler" aria-hidden="true">
+        {BREAKPOINT_GROUPS.map((g) => (
+          <span
+            key={g.label}
+            className="ruler__band"
+            style={{ left: pct(g.min), width: `calc(${pct(Math.min(g.max + 1, end))} - ${pct(g.min)})` }}
+          >
+            {g.label}
+          </span>
+        ))}
+        {values.map((v) => (
+          <span key={v} className="ruler__tick" style={{ left: pct(v) }} title={`${v}px`} />
+        ))}
+      </div>
+      <div className="ruler__scale" aria-hidden="true">
+        {[0, 768, 1024, 1440, end].map((n) => (
+          <span key={n} style={{ left: pct(n) }}>{n}</span>
+        ))}
+      </div>
+
+      <div className="cells">
+        {BREAKPOINT_GROUPS.map((g) => {
+          const list = values.filter((v) => v >= g.min && v <= g.max);
+          return (
+            <div className="cell" key={g.label} data-nil={list.length === 0 ? "" : undefined}>
+              <div className="cell__head"><span>{g.label}</span><span>{list.length}</span></div>
+              {list.length > 0 ? (
+                <div className="chips">{list.map((v) => <span className="chip" key={v}>{v}px</span>)}</div>
+              ) : (
+                <span className="cell__nil">None</span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+/* ─── Z-index ──────────────────────────────────────────────────── */
+
+function ZIndex({ values }: { values: string[] }) {
+  return (
+    <div className="chips">
+      {values.map((z) => <span className="chip" key={z}>{z}</span>)}
+    </div>
+  );
+}
+
+/* ─── CSS variables ────────────────────────────────────────────── */
+
+function CssVariables({ cssVars }: { cssVars: CssVarEntry[] }) {
+  const groups = useMemo(() => groupCssVars(cssVars), [cssVars]);
+  return (
+    <div className="stack">
+      {groups.map((g) => (g.rows.length === 0 ? null : <CssVarGroup key={g.label} {...g} />))}
+    </div>
+  );
+}
+
+function CssVarGroup({ label, rows, note }: { label: string; rows: CssVarEntry[]; note?: string }) {
+  const copy = useCopy();
+  const { clipped, toggle } = useClip(rows.length, 10);
+  return (
+    <div>
+      <div className="subhead">
+        <span>{label}{note && <small> · {note}</small>}</span>
+        <span>{rows.length}</span>
+      </div>
+      <table className="table">
+        <thead>
+          <tr><th style={{ width: "50%" }}>Name</th><th>Value</th></tr>
+        </thead>
+        <tbody>
+          {rows.map((row, i) => (
+            <tr key={row.name} className={clipped(i)}>
+              <td className="mono">
+                <span className="copyable" onClick={() => copy(`var(${row.name})`)} title="Copy var()">{row.name}</span>
+              </td>
+              <td className={`mono${isVarRef(row.value) ? " muted" : ""}`}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                  {looksLikeColor(row.value) && !isVarRef(row.value) && (
+                    <span className="dot" style={{ background: row.value }} />
+                  )}
+                  <span className="copyable" onClick={() => copy(row.value)} title="Copy value">{row.value}</span>
+                </span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {toggle}
+    </div>
+  );
+}
+
+/* ─── Components ───────────────────────────────────────────────── */
+
+function Components({ group }: { group: ComponentGroup }) {
+  return (
+    <div className="comp-grid">
+      {group.clusters.map((cluster, ci) => {
+        const item = cluster[0];
+        if (!item) return null;
+        return (
+          <figure className="comp" key={ci}>
+            <div className="comp__shot">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={`data:image/png;base64,${item.screenshot}`} alt={item.text || item.tag} />
+            </div>
+            <figcaption className="comp__cap">
+              <span className="comp__tag">&lt;{item.tag}&gt;</span>
+              <span className="comp__text">{item.text || ""}</span>
+              <span className="comp__n" title={`${cluster.length} similar on the page`}>{cluster.length}×</span>
+            </figcaption>
+          </figure>
+        );
+      })}
+    </div>
+  );
+}
+
+function Icons({ group }: { group: ComponentGroup }) {
+  return (
+    <div className="stack">
+      {group.clusters.map((cluster, ci) => {
+        const label = cluster[0]?.styles.iconSizeBucket ?? `Set ${ci + 1}`;
+        return (
+          <div key={`${label}-${ci}`}>
+            <div className="subhead"><span>{label}</span><span>{cluster.length}</span></div>
+            <div className="icon-grid">
+              {cluster.map((item, ii) => (
+                <span className="icon-cell" key={ii}>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={`data:image/png;base64,${item.screenshot}`} alt="" />
+                </span>
+              ))}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/* ─── Icons for actions ────────────────────────────────────────── */
+
+const LinkIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+    <path d="M6.5 9.5l3-3M7 4.5l1-1a2.83 2.83 0 014 4l-1 1M9 11.5l-1 1a2.83 2.83 0 01-4-4l1-1" strokeLinecap="round" />
+  </svg>
+);
+const DownloadIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+    <path d="M8 2.5v8M4.5 7L8 10.5 11.5 7M3 13.5h10" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+const ExternalIcon = () => (
+  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+    <path d="M6 3.5H3.5v9h9V10M9 3h4v4M13 3L7.5 8.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+/* ─── Main report ──────────────────────────────────────────────── */
+
+type Entry = LedgerSection & { count: number; unit: string; flush?: boolean; body: ReactNode };
+
+export default function Report({ data, onReset }: { data: ReportData; onReset: () => void }) {
+  const { dna } = data;
+  const host = hostOf(data.url);
+  const bpValues = useMemo(() => breakpointValues(dna.breakpoints ?? []), [dna.breakpoints]);
+  const zValues = useMemo(
+    () => [...new Set(dna.zIndex ?? [])].filter((z) => !isNaN(Number(z))).sort((a, b) => Number(a) - Number(b)),
+    [dna.zIndex],
+  );
+
+  /* Toast */
+  const [toast, setToast] = useState<{ label: string; value?: string } | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const copy = useCallback((value: string, label?: string) => {
+    const show = (t: { label: string; value?: string }) => {
+      setToast(t);
+      clearTimeout(toastTimer.current);
+      toastTimer.current = setTimeout(() => setToast(null), 1600);
+    };
+    if (!navigator.clipboard) { show({ label: "Clipboard isn't available here" }); return; }
+    navigator.clipboard.writeText(value).then(
+      () => show(label ? { label: `Copied ${label}` } : { label: "Copied", value }),
+      () => show({ label: "Couldn't copy to the clipboard" }),
+    );
+  }, []);
+
+  /* Sections */
+  const tokens: Entry[] = TOKEN_SECTIONS.map((s) => {
+    switch (s.id) {
+      case "colors":
+        return { ...s, count: dna.colors.length, unit: plural(dna.colors.length, "color"), body: <Colors colors={dna.colors} /> };
+      case "typography":
+        return { ...s, count: dna.fonts.length, unit: plural(dna.fonts.length, "family", "families"), body: <Typography fonts={dna.fonts} /> };
+      case "spacing":
+        return { ...s, count: dna.spacing.length, unit: plural(dna.spacing.length, "value"), body: <Spacing spacing={dna.spacing} /> };
+      case "radii":
+        return { ...s, count: dna.radii.length, unit: plural(dna.radii.length, "value"), body: <Radii radii={dna.radii} /> };
+      case "shadows":
+        return { ...s, count: dna.shadows.length, unit: plural(dna.shadows.length, "value"), body: <Shadows shadows={dna.shadows} /> };
+      case "gradients": {
+        const g = dna.gradients ?? [];
+        return { ...s, count: g.length, unit: plural(g.length, "gradient"), body: <Gradients gradients={g} /> };
+      }
+      case "layout": {
+        const n = layoutCount(dna.layout);
+        return { ...s, count: n, unit: plural(n, "entry", "entries"), body: dna.layout ? <Layout layout={dna.layout} /> : null };
+      }
+      case "breakpoints":
+        return { ...s, count: bpValues.length, unit: plural(bpValues.length, "breakpoint"), body: <Breakpoints values={bpValues} /> };
+      case "zindex":
+        return { ...s, count: zValues.length, unit: plural(zValues.length, "value"), body: <ZIndex values={zValues} /> };
+      case "css-vars": {
+        const v = dna.cssVars ?? [];
+        return { ...s, count: v.length, unit: plural(v.length, "variable"), body: <CssVariables cssVars={v} /> };
+      }
+      default:
+        return { ...s, count: 0, unit: "", body: null };
+    }
+  });
+
+  const known = new Set(COMPONENT_SECTIONS.map((c) => c.type));
+  const extraGroups = data.components.filter((g) => !known.has(g.type));
+  const components: Entry[] = [
+    ...COMPONENT_SECTIONS,
+    ...extraGroups.map((g, i) => ({
+      code: `B${COMPONENT_SECTIONS.length + i + 1}`,
+      type: g.type,
+      id: slugId(g.type),
+      label: g.type,
+      hint: "",
+    })),
+  ].map((s) => {
+    const group = data.components.find((g) => g.type === s.type);
+    const found = group ? group.clusters.flat().length : 0;
+    const variants = group?.clusters.length ?? 0;
+    const unit = s.type === "Icons" ? plural(found, "icon") : `${found} found · ${plural(variants, "variant")}`;
+    const body = group ? (s.type === "Icons" ? <Icons group={group} /> : <Components group={group} />) : null;
+    return { ...s, count: found, unit, body };
+  });
+
+  const totalComponents = components.filter((e) => e.id !== "c-icons").reduce((a, e) => a + e.count, 0);
+  const idsKey = ["summary", ...tokens.map((e) => e.id), ...components.map((e) => e.id)].join("|");
+
+  /* Active section tracking */
+  const [active, setActive] = useState("summary");
+  useEffect(() => {
+    const ids = idsKey.split("|");
+    const onScroll = () => {
+      const y = window.scrollY + 120;
+      let current = ids[0];
+      for (const id of ids) {
+        const el = document.getElementById(id);
+        if (el && el.getBoundingClientRect().top + window.scrollY <= y) current = id;
+      }
+      if (window.innerHeight + window.scrollY >= document.body.scrollHeight - 4) current = ids[ids.length - 1];
+      setActive(current);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+    return () => window.removeEventListener("scroll", onScroll);
+  }, [idsKey]);
+
+  /* J / K move between sections */
+  useEffect(() => {
+    const ids = idsKey.split("|");
+    function onKey(e: KeyboardEvent) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      const key = e.key.toLowerCase();
+      if (key !== "j" && key !== "k") return;
+      const i = ids.indexOf(active);
+      const next = ids[Math.max(0, Math.min(ids.length - 1, i + (key === "j" ? 1 : -1)))];
+      document.getElementById(next)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [idsKey, active]);
+
+  const go = (id: string) => (e?: MouseEvent) => {
+    e?.preventDefault();
+    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  const home = (e: MouseEvent<HTMLAnchorElement>) => { e.preventDefault(); onReset(); };
+  const copyLink = () => copy(`${window.location.origin}/report/${data.id}`, "link to this report");
+  const downloadPdf = () => window.open(`/api/pdf/${data.id}`, "_blank");
+
+  const desc = dna.meta?.description?.trim();
+  const theme = dna.meta?.themeColor?.trim();
+
+  const stats = [
+    { n: dna.colors.length, label: "Colors", id: "colors" },
+    { n: dna.fonts.length, label: "Type families", id: "typography" },
+    { n: dna.spacing.length, label: "Spacing values", id: "spacing" },
+    { n: dna.radii.length, label: "Radii", id: "radii" },
+    { n: dna.shadows.length, label: "Shadows", id: "shadows" },
+    { n: totalComponents, label: "Components", id: components[0]?.id ?? "c-buttons" },
+  ];
+
+  const navGroup = (title: string, entries: Entry[]) => (
+    <div className="nav-group">
+      <div className="nav-group__label">{title}</div>
+      {entries.map((e) => (
+        <button
+          key={e.id}
+          type="button"
+          className="nav-item"
+          aria-current={active === e.id ? "true" : undefined}
+          data-nil={e.count === 0 ? "" : undefined}
+          onClick={go(e.id)}
+        >
+          <span>{e.label}</span>
+          <span className="badge">{e.count}</span>
+        </button>
+      ))}
+    </div>
+  );
+
+  return (
+    <CopyContext.Provider value={copy}>
+      <div className="report">
+        {/* Sidebar (desktop) */}
+        <aside className="sidebar no-print" aria-label="Report sections">
+          <div className="sidebar__brand"><Wordmark onClick={home} /></div>
+          <div className="sidebar__site">
+            <div className="sidebar__host" title={data.url}>{host}</div>
+            <div className="sidebar__date">Scanned {formatDate(data.scannedAt)}</div>
+          </div>
+          <nav className="sidebar__nav">
+            <div className="nav-group">
+              <button
+                type="button"
+                className="nav-item"
+                aria-current={active === "summary" ? "true" : undefined}
+                onClick={go("summary")}
+              >
+                <span>Overview</span>
+              </button>
+            </div>
+            {navGroup("Tokens", tokens)}
+            {navGroup("Components", components)}
+          </nav>
+          <div className="sidebar__foot">
+            <button type="button" className="btn btn--secondary btn--sm" onClick={onReset} style={{ justifySelf: "start" }}>New scan</button>
+            <span className="sidebar__hint"><span className="kbd">J</span><span className="kbd">K</span>&nbsp;to move between sections</span>
+          </div>
+        </aside>
+
+        <div className="report-main">
+          <header className="topbar no-print">
+            <div className="topbar__inner">
+              <nav className="crumbs" aria-label="Breadcrumb">
+                <Link href="/" onClick={home} className="crumbs__logo" aria-label="Component Census, home"><LogoMark /></Link>
+                <Link href="/" onClick={home} className="crumbs__home">Component Census</Link>
+                <span aria-hidden="true">/</span>
+                <strong>{host}</strong>
+              </nav>
+              <div className="topbar__actions">
+                <button type="button" className="btn btn--ghost btn--sm" onClick={copyLink}>
+                  <LinkIcon /> <span className="label-long">Copy link</span>
+                </button>
+                <button type="button" className="btn btn--secondary btn--sm" onClick={downloadPdf}>
+                  <DownloadIcon /> <span className="label-long">Download</span> PDF
+                </button>
+              </div>
+            </div>
+          </header>
+
+          <div className="report-body">
+            {/* Overview */}
+            <section id="summary" className="summary sec" aria-label="Overview">
+              <div className="panel">
+                <div className="summary__head">
+                  <h1 className="summary__title">{data.pageTitle || host}</h1>
+                  <a className="summary__url" href={data.url} target="_blank" rel="noopener noreferrer">
+                    {data.url} <ExternalIcon />
+                  </a>
+                  {desc && <p className="summary__desc">{desc}</p>}
+                </div>
+                <div className="meta">
+                  <span><b>Scanned</b> {formatDate(data.scannedAt)}, {formatTime(data.scannedAt)}</span>
+                  <span>
+                    <b>Theme color</b>
+                    {theme ? (<><span className="dot" style={{ background: theme }} /><span className="mono">{theme}</span></>) : "Not set"}
+                  </span>
+                  <span><b>Report ID</b> <span className="mono">{data.id.slice(0, 8)}</span></span>
+                </div>
+              </div>
+
+              <div className="stats">
+                {stats.map((s) => (
+                  <a key={s.label} href={`#${s.id}`} className="panel stat" onClick={go(s.id)} data-nil={s.n === 0 ? "" : undefined}>
+                    <span className="stat__label">{s.label}</span>
+                    <span className="stat__n">{s.n}</span>
+                  </a>
+                ))}
+              </div>
+            </section>
+
+            <div className="group-head">
+              <h2>Tokens</h2>
+              <p>{tokens.filter((t) => t.count > 0).length} of {tokens.length} categories found · click any value to copy</p>
+            </div>
+            {tokens.map((e, i) => (
+              <Section key={e.id} num={i + 1} section={e} count={e.count} unit={e.unit} flush={e.flush}>{e.body}</Section>
+            ))}
+
+            <div className="group-head">
+              <h2>Components</h2>
+              <p>One example per variant · count shows similar elements on the page</p>
+            </div>
+            {components.map((e, i) => (
+              <Section key={e.id} num={tokens.length + i + 1} section={e} count={e.count} unit={e.unit}>{e.body}</Section>
+            ))}
+
+            <footer className="report-foot">
+              <span>Generated by Component Census</span>
+              <span>{data.url}</span>
+            </footer>
+          </div>
+        </div>
+
+        <div className="toast no-print" role="status" aria-live="polite" data-show={toast ? "" : undefined}>
+          {toast?.label}
+          {toast?.value && <code>{toast.value}</code>}
+        </div>
+      </div>
+    </CopyContext.Provider>
   );
 }
